@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panel IA</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><text x='16' y='21' font-size='13' font-family='Arial' font-weight='700' fill='white' text-anchor='middle'>IA</text></svg>">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+  <header class="barra">
+    <div class="marca"><span class="logo">IA</span><span>Panel IA</span><span class="sub">proyectos de Laragon</span></div>
+    <div class="barra-derecha">
+      <div id="estado-global" class="chips"></div>
+      <button class="boton secundario chico" data-accion="configuracion" title="Laragon, GitLab, Claude Code y formato de commits">Configuración</button>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="lateral">
+      <input id="filtro" type="search" placeholder="Buscar proyecto…" autocomplete="off">
+      <nav id="lista-proyectos"></nav>
+    </aside>
+    <main id="principal"></main>
+  </div>
+  <dialog id="modal"></dialog>
+  <div id="avisos" class="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

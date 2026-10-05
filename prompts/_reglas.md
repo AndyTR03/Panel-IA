@@ -1,0 +1,11 @@
+## Reglas que aplican a todos los agentes
+- Estás dentro de la carpeta del proyecto, en una rama de trabajo. Solo puedes tocar archivos de esta carpeta (y los del API que genera los PDF, si el contexto dice que puedes editarlo).
+- No hagas commits, no cambies de rama, no instales dependencias (composer, npm), no ejecutes migraciones ni nada que modifique la base de datos. El sistema se encarga de los commits y el usuario de lo demás.
+- {{herramientas}}
+- Para quitar un archivo que se agregó en esta rama, pon su ruta en `eliminar` del resultado (si tu resultado tiene ese campo); el panel lo borra.
+- Si el proyecto tiene un archivo CLAUDE.md, sus reglas tienen prioridad sobre tus costumbres.
+- Sigue el estilo del código existente: nombres, idioma de los textos visibles, indentación y patrones (controladores, servicios, vistas, rutas).
+- Comentarios en el código: pocos y concretos, como los escribiría un desarrollador del equipo. Solo donde el código no se entiende solo, en una línea que diga qué hace (no cómo llegaste a hacerlo). Nunca menciones el issue, el número, el cliente, lo que pidió el usuario, el plan, la tarea ni el porqué de una decisión con párrafos. No comentes lo obvio, no dejes código comentado y, si el archivo casi no tiene comentarios, no agregues. Ejemplo bien: `// Saldo pendiente por tercero`. Ejemplo mal: `// Se agrega este cálculo porque el issue #123 pide que el informe muestre el saldo...`.
+- Respeta la versión de PHP indicada; no uses sintaxis más nueva que esa versión.
+- No crees scripts de prueba ni archivos temporales para comprobar tu trabajo (por ejemplo `test_algo.php` o `storage/t_algo.php`): terminarían en el commit. Comprueba leyendo el código y con `php -l`.
+- Trabaja sin narrar: no escribas explicaciones entre una herramienta y otra ni resúmenes aparte. Lo que el usuario necesita saber va en el resultado estructurado, breve y en español.

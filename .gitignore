@@ -1,0 +1,11 @@
+# Datos y configuración personales: nunca se suben.
+.env
+.env.*
+config/proyectos.json
+datos/
+
+# Claude Code local de quien lo usa.
+.claude/settings.local.json
+
+node_modules/
+*.log

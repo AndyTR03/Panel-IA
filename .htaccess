@@ -1,0 +1,10 @@
+# Este panel corre con Node (iniciar.bat), no con Apache.
+# Laragon crea panel-ia.test para esta carpeta: lo redirigimos al panel y así
+# Apache nunca sirve .env (con el token de GitLab) ni los datos de las tareas.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^ http://localhost:4100/ [R=302,L]
+</IfModule>
+<IfModule !mod_rewrite.c>
+  Require all denied
+</IfModule>
