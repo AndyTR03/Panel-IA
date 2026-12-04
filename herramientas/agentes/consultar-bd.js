@@ -13,24 +13,14 @@
 //
 // Compatible con Node 14 (el que suele tener activo Laragon).
 'use strict';
-const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const RAIZ = path.resolve(__dirname, '..');
+const RAIZ = path.resolve(__dirname, '..', '..');
+const { leerEnv } = require(path.join(RAIZ, 'lib', 'env'));
+const { binMysql } = require(path.join(RAIZ, 'lib', 'laragon'));
 const MAX_FILAS = 200;
 const MAX_SALIDA = 60000;
-
-function leerEnv(archivo) {
-  const valores = {};
-  try {
-    for (const linea of fs.readFileSync(archivo, 'utf8').split(/\r?\n/)) {
-      const m = linea.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-      if (m) valores[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
-    }
-  } catch (e) { /* sin .env */ }
-  return valores;
-}
 
 function salir(mensaje, codigo) {
   process.stdout.write(`${mensaje}\n`);
@@ -38,19 +28,7 @@ function salir(mensaje, codigo) {
 }
 
 // El mysql.exe de la versión que tiene activa Laragon (laragon.ini, sección [mysql]). El panel pasa su carpeta.
-function mysqlDeLaragon() {
-  const laragon = process.env.PANEL_LARAGON_DIR || 'C:\\laragon';
-  try {
-    const ini = fs.readFileSync(path.join(laragon, 'usr', 'laragon.ini'), 'utf8');
-    const seccion = ini.split(/^\[/m).find((s) => /^mysql\]/i.test(s)) || '';
-    const version = (seccion.match(/^Version=(.+)$/m) || [])[1];
-    if (version) {
-      const exe = path.join(laragon, 'bin', 'mysql', version.trim(), 'bin', 'mysql.exe');
-      if (fs.existsSync(exe)) return exe;
-    }
-  } catch (e) { /* sin Laragon */ }
-  return 'mysql';
-}
+const mysqlDeLaragon = () => binMysql(process.env.PANEL_LARAGON_DIR || 'C:/laragon', 'mysql');
 
 // Solo una sentencia de lectura: SELECT, SHOW, DESCRIBE/DESC, EXPLAIN o WITH ... SELECT.
 function validar(sql) {
@@ -60,8 +38,14 @@ function validar(sql) {
     .trim()
     .replace(/;\s*$/, '');
   if (!limpio) return { error: 'La consulta está vacía.' };
-  const sinTextos = limpio.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`/g, "''");
+  const TEXTOS = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`/g;
+  const sinTextos = limpio.replace(TEXTOS, "''");
   if (sinTextos.includes(';')) return { error: 'Solo se permite una sentencia por consulta.' };
+  // El cliente mysql tiene sus propios comandos: con barra invertida (\g termina la sentencia, \! corre un
+  // programa, \T escribe un archivo) o al comienzo de una línea (source, system, delimiter). Fuera de los
+  // textos entre comillas no se acepta ninguna barra invertida y los saltos de línea pasan a ser espacios.
+  if (sinTextos.includes('\\')) return { error: 'La consulta no puede tener barras invertidas (\\) fuera de los textos entre comillas.' };
+  const enUnaLinea = limpio.replace(new RegExp(`(${TEXTOS.source})|[\\r\\n]+`, 'g'), (m, texto) => texto || ' ');
   const primera = (sinTextos.match(/^\s*\(?\s*([a-z]+)/i) || [])[1] || '';
   if (!/^(select|show|describe|desc|explain|with)$/i.test(primera)) {
     return { error: 'Solo se permiten consultas de lectura (SELECT, SHOW, DESCRIBE, EXPLAIN). Nunca se modifican ni se borran datos.' };
@@ -69,7 +53,7 @@ function validar(sql) {
   if (/\b(into\s+(out|dump)file|load_file|sleep|benchmark|get_lock|for\s+update|lock\s+in\s+share\s+mode|insert|update|delete|replace|drop|alter|create|truncate|grant|revoke|rename|call|handler|load\s+data)\b/i.test(sinTextos)) {
     return { error: 'La consulta tiene una instrucción que no es de lectura. Nunca se modifican ni se borran datos.' };
   }
-  return { sql: limpio };
+  return { sql: enUnaLinea };
 }
 
 function main() {
@@ -123,4 +107,5 @@ function main() {
   salir(`${base ? `(base: ${base})\n` : ''}${salida.trim() || '(sin filas)'}`, 0);
 }
 
-main();
+if (require.main === module) main();
+else module.exports = { validar };

@@ -7,7 +7,7 @@ const { config, configProyecto, primeraVez } = require('./lib/config');
 const { ErrorHttp } = require('./lib/util');
 const proyectos = require('./lib/proyectos');
 const git = require('./lib/git');
-const gitlab = require('./lib/gitlab');
+const issues = require('./lib/issues');
 const tareas = require('./lib/tareas');
 const pipeline = require('./lib/pipeline');
 const lecciones = require('./lib/lecciones');
@@ -17,10 +17,12 @@ const { notificar } = require('./lib/avisos');
 const { elegirPhp } = require('./lib/php');
 const adjuntos = require('./lib/adjuntos');
 const diseno = require('./lib/diseno');
+const documentacion = require('./lib/documentacion');
 const ajustes = require('./lib/ajustes');
+const dianSimulada = require('./lib/dian-simulada');
 
 const WEB = path.join(__dirname, 'web');
-const VERSION = '2026-10-05.1';
+const VERSION = '2026-10-29.1';
 // Sin límite práctico: un ajuste puede traer varias capturas (la página ya las reduce antes de enviarlas).
 const LIMITE_CUERPO = 200 * 1024 * 1024;
 const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -46,6 +48,13 @@ function tareaDeRama(proyecto, rama) {
   return tareas.listar({ proyecto }).find((t) => t.rama === rama && t.ramaCreada) || null;
 }
 
+// Con copia de trabajo la IA no usa tu carpeta (salvo el ajuste de la rama que tienes abierta o una fusión): puedes cambiar de rama aunque esté trabajando.
+function exigirCarpetaLibre(p) {
+  if (pipeline.carpetaOcupada(p.nombre) || (pipeline.ocupado(p.nombre) && !pipeline.usaCopia(p.nombre))) {
+    throw new ErrorHttp(409, 'La IA está trabajando en este proyecto. Espera a que termine.');
+  }
+}
+
 async function exigirLimpio(p, accion) {
   const { cambios } = await git.estado(p.dir);
   if (cambios.length) {
@@ -53,13 +62,25 @@ async function exigirLimpio(p, accion) {
   }
 }
 
+// La página se sirve tal cual desde web/: si esos archivos cambian, una pestaña abierta sigue con los viejos.
+function versionWeb() {
+  try {
+    return Math.max(...fs.readdirSync(WEB).map((f) => fs.statSync(path.join(WEB, f)).mtimeMs));
+  } catch {
+    return 0;
+  }
+}
+
 ruta('GET', '/api/estado', async () => ({
   version: VERSION,
+  web: versionWeb(),
   www: config.www,
-  gitlab: Boolean(config.gitlabToken),
+  gitlab: issues.proveedor('gitlab').tieneToken(),
+  github: issues.proveedor('github').tieneToken(),
   claude: versionClaude,
   modelo: config.claudeModelo || '(el predeterminado de tu Claude Code)',
   aprobarPlan: config.aprobarPlan,
+  lecciones: config.lecciones,
   maxParalelo: config.maxParalelo,
   avisos: config.avisosWindows,
   pausaHasta: pipeline.estadoPausa(),
@@ -77,7 +98,17 @@ ruta('POST', '/api/configuracion', async ({ cuerpo }) => {
   return r;
 });
 ruta('GET', '/api/proyectos/:nombre/configuracion', async ({ params }) => ajustes.leerProyecto(params.nombre));
-ruta('POST', '/api/proyectos/:nombre/configuracion', async ({ params, cuerpo }) => ajustes.guardarProyecto(params.nombre, cuerpo));
+ruta('POST', '/api/proyectos/:nombre/preparar', async ({ params }) => proyectos.prepararGit(params.nombre));
+
+ruta('POST', '/api/proyectos/:nombre/configuracion', async ({ params, cuerpo }) => {
+  // Con varias tareas a la vez la copia se activa sola: también cuenta como cambiar dónde trabaja la IA.
+  const varias = Number(cuerpo.paralelo) > 1;
+  const quiereCopia = cuerpo.copia === undefined ? varias || pipeline.usaCopia(params.nombre) : Boolean(cuerpo.copia) || varias;
+  if (quiereCopia !== pipeline.usaCopia(params.nombre) && pipeline.ocupado(params.nombre)) {
+    throw new ErrorHttp(409, 'No se puede cambiar dónde trabaja la IA mientras tiene una tarea en curso en este proyecto.');
+  }
+  return ajustes.guardarProyecto(params.nombre, cuerpo);
+});
 
 ruta('POST', '/api/avisos/prueba', async () => {
   if (!config.avisosWindows) throw new ErrorHttp(400, 'Los avisos de Windows están desactivados (se activan en Configuración).');
@@ -95,7 +126,7 @@ ruta('GET', '/api/proyectos', async () => {
       ocupado: pipeline.ocupado(p.nombre),
       enCola: suyas.filter((t) => t.estado === 'en_cola').length,
       esperando: suyas.filter((t) => t.estado === 'esperando_aprobacion').length,
-      leccionesPropuestas: p.git ? lecciones.listar(p.nombre).filter((l) => l.estado === 'propuesta').length : 0,
+      leccionesPropuestas: p.git ? lecciones.listar(p.nombre).filter(lecciones.porRevisar).length : 0,
     };
   });
 });
@@ -131,13 +162,18 @@ ruta('GET', '/api/proyectos/:nombre', async ({ params }) => {
     ramasIa,
     ocupado: pipeline.ocupado(p.nombre),
     tareaActiva: pipeline.tareaActiva(p.nombre),
+    tareasActivas: pipeline.tareasActivas(p.nombre),
+    puestos: pipeline.puestos(p.nombre),
+    tareaCarpeta: pipeline.tareaCarpeta(p.nombre),
+    carpetaOcupada: pipeline.carpetaOcupada(p.nombre),
+    fusionando: pipeline.fusionEnCurso(p.nombre),
     ramaAntesDeProbar: tareas.ramaAntesDeProbar(p.nombre),
     php: elegirPhp(p.dir, cfg.php),
     config: cfg,
     url: pipeline.urlLocal(p.nombre),
     lecciones: {
       activas: suyasLecciones.filter((l) => l.estado === 'activa').length,
-      propuestas: suyasLecciones.filter((l) => l.estado === 'propuesta').length,
+      propuestas: suyasLecciones.filter(lecciones.porRevisar).length,
     },
   };
 });
@@ -169,7 +205,7 @@ ruta('POST', '/api/proyectos/:nombre/lecciones/:id/eliminar', async ({ params })
 ruta('GET', '/api/proyectos/:nombre/issues', async ({ params, query }) => {
   const p = proyectos.obtener(params.nombre);
   const pagina = Math.max(1, Number(query.get('pagina')) || 1);
-  const resultado = await gitlab.listarIssues(p.remoto, {
+  const resultado = await issues.listarIssues(p.remotoIssues, {
     buscar: query.get('buscar') || '',
     pagina,
     etiqueta: query.get('etiqueta') || '',
@@ -189,8 +225,8 @@ ruta('GET', '/api/proyectos/:nombre/issues', async ({ params, query }) => {
   };
 });
 
-ruta('GET', '/api/proyectos/:nombre/etiquetas', async ({ params }) => gitlab.listarEtiquetas(proyectos.obtener(params.nombre).remoto));
-ruta('GET', '/api/proyectos/:nombre/autores', async ({ params }) => gitlab.listarMiembros(proyectos.obtener(params.nombre).remoto));
+ruta('GET', '/api/proyectos/:nombre/etiquetas', async ({ params }) => issues.listarEtiquetas(proyectos.obtener(params.nombre).remotoIssues));
+ruta('GET', '/api/proyectos/:nombre/autores', async ({ params }) => issues.listarMiembros(proyectos.obtener(params.nombre).remotoIssues));
 
 // Guía de diseño del proyecto: verla, editarla y generarla con un agente diseñador.
 ruta('GET', '/api/proyectos/:nombre/diseno', async ({ params }) => diseno.leer(proyectos.obtener(params.nombre).nombre));
@@ -200,12 +236,27 @@ ruta('POST', '/api/proyectos/:nombre/diseno', async ({ params, cuerpo }) => {
 });
 ruta('POST', '/api/proyectos/:nombre/diseno/generar', async ({ params }) => pipeline.generarGuiaDiseno(proyectos.obtener(params.nombre).nombre) || { ok: true });
 
+// Manual del sistema que usan los agentes (sale de un repo de documentación de las Opciones del proyecto): módulos y páginas.
+ruta('GET', '/api/proyectos/:nombre/documentacion', async ({ params }) => {
+  const idx = documentacion.indice(proyectos.obtener(params.nombre).nombre);
+  if (!idx) return null;
+  return {
+    nombre: idx.nombre,
+    dir: idx.dir,
+    total: idx.total,
+    generales: idx.generales.map((p) => p.titulo),
+    modulos: idx.modulos.map((m) => ({ etiqueta: m.etiqueta, carpeta: m.carpeta, paginas: m.paginas.length })),
+  };
+});
+
 ruta('GET', '/api/proyectos/:nombre/diff', async ({ params, query }) => {
   const p = proyectos.obtener(params.nombre);
   const rama = query.get('rama');
   validarRamaIa(rama);
   const t = tareaDeRama(p.nombre, rama);
   let base = query.get('base') || (t && t.ramaBase);
+  // Un nombre de rama, nunca una opción de git (algo que empiece por "-").
+  if (base && !/^[\w.\-/]+$/.test(base) || String(base || '').startsWith('-')) throw new ErrorHttp(400, 'Rama base no válida.');
   if (!base) {
     const locales = await git.ramasLocales(p.dir);
     base = ['main', 'master', 'develop'].find((r) => locales.includes(r)) || locales.find((r) => !r.startsWith('ia/'));
@@ -218,26 +269,31 @@ ruta('GET', '/api/proyectos/:nombre/diff', async ({ params, query }) => {
 ruta('POST', '/api/proyectos/:nombre/probar', async ({ params, cuerpo }) => {
   const p = proyectos.obtener(params.nombre);
   validarRamaIa(cuerpo.rama);
-  if (pipeline.ocupado(p.nombre)) throw new ErrorHttp(409, 'La IA está trabajando en este proyecto. Espera a que termine.');
+  exigirCarpetaLibre(p);
+  if (pipeline.ramasEnUso(p.nombre).includes(cuerpo.rama)) throw new ErrorHttp(409, 'La IA está trabajando en esa rama. Espera a que termine.');
   await pipeline.descartarCompilados(p.nombre); // si compilaste para probar otra rama: cada rama trae lo suyo
   await exigirLimpio(p, 'cambiar de rama');
   const actual = await git.ramaActual(p.dir);
+  const t = tareaDeRama(p.nombre, cuerpo.rama);
+  // Los otros repos que cambió la tarea (el API de los PDF, la documentación…) también abren su rama.
+  const otros = t ? await pipeline.probarOtros(t) : [];
   if (!actual.startsWith('ia/') && actual !== 'HEAD') tareas.recordarRamaAntesDeProbar(p.nombre, actual);
   await git.cambiar(p.dir, cuerpo.rama);
-  const t = tareaDeRama(p.nombre, cuerpo.rama);
-  return { rama: cuerpo.rama, antesDeProbar: t ? t.antesDeProbar : [], url: pipeline.urlLocal(p.nombre) };
+  return { rama: cuerpo.rama, otros, antesDeProbar: t ? t.antesDeProbar : [], url: pipeline.urlLocal(p.nombre) };
 });
 
 ruta('POST', '/api/proyectos/:nombre/volver', async ({ params }) => {
   const p = proyectos.obtener(params.nombre);
-  if (pipeline.ocupado(p.nombre)) throw new ErrorHttp(409, 'La IA está trabajando en este proyecto. Espera a que termine.');
+  exigirCarpetaLibre(p);
   const destino = tareas.ramaAntesDeProbar(p.nombre);
   if (!destino) throw new ErrorHttp(400, 'No sé a qué rama volver. Cámbiala desde tu editor.');
   await pipeline.descartarCompilados(p.nombre);
   await exigirLimpio(p, 'cambiar de rama');
+  const t = tareaDeRama(p.nombre, await git.ramaActual(p.dir));
   await git.cambiar(p.dir, destino);
   tareas.recordarRamaAntesDeProbar(p.nombre, null);
-  return { rama: destino };
+  const otros = t ? await pipeline.volverOtros(t) : [];
+  return { rama: destino, otros };
 });
 
 ruta('POST', '/api/proyectos/:nombre/eliminar-rama', async ({ params, cuerpo }) => {
@@ -279,6 +335,14 @@ ruta('GET', '/api/tareas/:id', async ({ params }) => {
 ruta('POST', '/api/tareas/:id/aprobar', async ({ params }) => pipeline.aprobar(params.id) || { ok: true });
 ruta('POST', '/api/tareas/:id/replanificar', async ({ params, cuerpo }) => pipeline.replanificar(params.id, cuerpo.comentario) || { ok: true });
 ruta('POST', '/api/tareas/:id/cancelar', async ({ params }) => pipeline.cancelar(params.id) || { ok: true });
+ruta('POST', '/api/tareas/:id/pausar', async ({ params }) => pipeline.pausar(params.id));
+ruta('POST', '/api/tareas/:id/priorizar', async ({ params }) => pipeline.priorizar(params.id));
+// Marcar como terminada (sale de la lista) o devolverla a la lista.
+ruta('POST', '/api/tareas/:id/archivar', async ({ params }) => pipeline.archivar(params.id));
+ruta('POST', '/api/tareas/:id/desarchivar', async ({ params }) => pipeline.desarchivar(params.id));
+// Ramas ia/ que ya están enteras en su rama base: se pueden borrar sin perder nada.
+ruta('GET', '/api/proyectos/:nombre/ramas-fusionadas', async ({ params }) => (await pipeline.ramasYaFusionadas(params.nombre)).map(({ rama, base }) => ({ rama, base })));
+ruta('POST', '/api/proyectos/:nombre/limpiar-ramas', async ({ params }) => pipeline.limpiarRamasFusionadas(params.nombre));
 ruta('POST', '/api/tareas/:id/reintentar', async ({ params }) => pipeline.reintentar(params.id));
 ruta('POST', '/api/tareas/:id/continuar', async ({ params }) => (await pipeline.continuar(params.id)) || { ok: true });
 ruta('POST', '/api/tareas/:id/restaurar', async ({ params }) => (await pipeline.restaurarInterrumpida(params.id)) || { ok: true });
@@ -293,11 +357,12 @@ ruta('POST', '/api/tareas/:id/ajuste', async ({ params, cuerpo }) => pipeline.pe
 // Preguntas sobre la rama: la IA responde leyendo el código, sin cambiar nada.
 ruta('POST', '/api/tareas/:id/preguntar', async ({ params, cuerpo }) => pipeline.preguntar(params.id, cuerpo.texto, cuerpo.imagenes));
 // Fusionar en tu rama (local) y deshacerlo mientras no lo hayas subido.
+ruta('POST', '/api/tareas/:id/al-dia', async ({ params }) => pipeline.ponerAlDia(params.id));
 ruta('POST', '/api/tareas/:id/fusionar', async ({ params }) => pipeline.fusionar(params.id));
 // Partir de otra rama (antes de que la tarea cree la suya): se vuelve a analizar desde ahí.
 ruta('POST', '/api/tareas/:id/rama-base', async ({ params, cuerpo }) => pipeline.cambiarRamaBase(params.id, cuerpo.rama));
 ruta('POST', '/api/tareas/:id/deshacer-fusion', async ({ params }) => pipeline.deshacerFusion(params.id));
-// Devuelve los archivos del API (el que se sube y su copia local) a como estaban antes de la tarea.
+// Descarta lo que la tarea hizo en otros repos (borra su rama ahí; en tareas de antes, devuelve los archivos).
 ruta('POST', '/api/tareas/:id/quitar-api', async ({ params }) => pipeline.quitarCambiosApi(params.id));
 
 // ---------- Eventos en vivo (Server-Sent Events) ----------
@@ -342,8 +407,18 @@ function leerCuerpo(req) {
   });
 }
 
+// La página solo carga sus propios archivos: aunque un texto de un issue lograra colar HTML, no podría ejecutar
+// scripts ni mandar datos a otro sitio.
+const POLITICA = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
 function servirArchivo(res, pathname) {
-  const relativo = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  let relativo;
+  try {
+    relativo = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  } catch {
+    res.writeHead(400);
+    return res.end('Dirección mal formada.');
+  }
   const archivo = path.resolve(WEB, relativo);
   if (!archivo.startsWith(WEB + path.sep)) {
     res.writeHead(403);
@@ -354,7 +429,12 @@ function servirArchivo(res, pathname) {
       res.writeHead(404);
       return res.end('No encontrado');
     }
-    res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.writeHead(200, {
+      'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      'Content-Security-Policy': POLITICA,
+      'X-Content-Type-Options': 'nosniff',
+    });
     res.end(contenido);
   });
 }
@@ -367,6 +447,8 @@ async function manejar(req, res) {
     return res.end('Solo acceso local.');
   }
   const url = new URL(req.url, 'http://localhost');
+  // El API de la empresa de prueba manda aquí sus documentos en vez de a la DIAN (lib/sandbox.js).
+  if (url.pathname.startsWith('/dian-simulada/')) return dianSimulada.atender(req, res);
   if (!url.pathname.startsWith('/api/')) return servirArchivo(res, url.pathname);
   if (url.pathname === '/api/eventos') return eventos(req, res);
   // Imágenes de una tarea (las del issue y las de tus ajustes), para verlas en el panel.
@@ -380,8 +462,10 @@ async function manejar(req, res) {
       return responder(res, e.estado || 404, { error: e.message });
     }
   }
-  // La cabecera propia obliga al navegador a pedir permiso CORS, que este servidor nunca concede.
-  if (req.method !== 'GET' && req.headers['x-panel'] !== '1') return responder(res, 403, { error: 'Petición rechazada.' });
+  // La cabecera propia obliga al navegador a pedir permiso CORS, que este servidor nunca concede: otra página
+  // abierta en tu navegador no puede usar el API, ni siquiera para leer o lanzar un GET. (Los eventos y las
+  // imágenes, que el navegador pide sin cabeceras propias, se atienden antes y no cambian nada.)
+  if (req.headers['x-panel'] !== '1') return responder(res, 403, { error: 'Petición rechazada.' });
 
   for (const r of rutas) {
     if (r.metodo !== req.method) continue;
@@ -400,17 +484,27 @@ async function manejar(req, res) {
   return responder(res, 404, { error: 'Ruta no encontrada.' });
 }
 
-const servidor = http.createServer(manejar);
+// Un error que se escape de una petición responde 500 y queda en la consola; nunca cierra el panel (con la IA
+// trabajando, cerrarlo dejaría las tareas a medias).
+const atender = (req, res) => manejar(req, res).catch((e) => {
+  console.error(`Error atendiendo ${req.method} ${req.url}:`, e);
+  if (!res.headersSent) res.writeHead(500);
+  res.end();
+});
+process.on('unhandledRejection', (e) => console.error('Error sin atender:', e));
+const servidor = http.createServer(atender);
 // También en ::1 (sigue siendo solo este equipo): en Windows "localhost" intenta IPv6 primero y,
 // si nadie escucha ahí, cada conexión tarda unos 2 segundos en caer a 127.0.0.1.
-http.createServer(manejar).on('error', () => { /* sin IPv6: basta con 127.0.0.1 */ }).listen(config.puerto, '::1');
+http.createServer(atender).on('error', () => { /* sin IPv6: basta con 127.0.0.1 */ }).listen(config.puerto, '::1');
 
 tareas.cargar();
 servidor.listen(config.puerto, '127.0.0.1', async () => {
   const direccion = `http://localhost:${config.puerto}`;
   console.log(`Panel IA listo en ${direccion}`);
   console.log(`Proyectos: ${config.www}`);
-  if (!config.gitlabToken) console.log('Aviso: falta el token de GitLab (botón Configuración); mientras tanto solo puedes crear peticiones propias.');
+  if (!issues.TIPOS.some((tipo) => issues.proveedor(tipo).tieneToken())) {
+    console.log('Aviso: no hay token de GitLab ni de GitHub (botón Configuración); mientras tanto puedes crear peticiones propias.');
+  }
   versionClaude = await claude.version();
   if (!versionClaude) console.log(`Aviso: no se encontró Claude Code ("${config.claudeBin}"). Instálalo o ajusta el comando en Configuración.`);
   // Si al reiniciar ya había una pestaña del panel abierta, se reconecta sola: no abrimos otra.

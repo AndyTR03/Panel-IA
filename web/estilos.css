@@ -110,6 +110,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--acento); ou
 .proyecto:disabled { opacity: .55; cursor: default; }
 .p-nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p-meta { grid-column: 1 / -1; font-size: 12px; color: var(--texto-suave); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proyecto.sin-preparar { cursor: default; }
 .sin-git summary { cursor: pointer; color: var(--texto-suave); font-size: 13px; padding: 8px 10px; }
 .punto { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .punto.azul { background: var(--azul); animation: latido 1.4s ease-in-out infinite; }
@@ -169,6 +170,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--acento); ou
 .aviso-caja { background: var(--ambar-suave); color: var(--ambar); }
 .nota-caja { background: var(--azul-suave); color: var(--texto); white-space: normal; }
 .nota-caja ul { margin: 6px 0 0; padding-left: 20px; }
+.aviso-rama { color: var(--ambar); font-weight: 600; }
 .vacio { padding: 60px 20px; text-align: center; color: var(--texto-suave); }
 .vacio h2 { color: var(--texto); margin-bottom: 8px; }
 .vacio.chico { padding: 30px 10px; }
@@ -340,6 +342,7 @@ dialog::backdrop { background: rgba(10, 14, 22, .55); }
 .seccion { border: 1px solid var(--borde); border-radius: var(--radio); margin-bottom: 10px; background: var(--superficie); }
 .seccion > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; }
 .seccion-cuerpo { padding: 0 16px 14px; }
+.seccion-cuerpo details > summary { cursor: pointer; color: var(--acento); font-size: 12.5px; margin: 2px 0 6px; }
 .pasos { padding-left: 0; list-style: none; margin: 10px 0; }
 .pasos li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; margin-bottom: 12px; }
 .icono-paso { color: var(--verde); font-weight: 700; }
@@ -349,6 +352,10 @@ dialog::backdrop { background: rgba(10, 14, 22, .55); }
 .criterios .no-cumple > span { color: var(--rojo); }
 .problemas { padding-left: 18px; }
 .problemas li { margin-bottom: 8px; }
+.pantallas-nav { list-style: none; padding-left: 0; }
+.pantallas-nav > li { padding: 8px 0; border-top: 1px solid var(--borde); }
+.pantallas-nav > li:first-child { border-top: 0; }
+.pantallas-nav .problemas { margin: 6px 0 0; font-size: 13px; word-break: break-word; }
 .commits { list-style: none; padding: 0; margin: 0 0 10px; }
 .antes-lista { font-size: 15px; display: grid; gap: 10px; margin: 4px 0 18px; padding-left: 22px; }
 .costos { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
@@ -457,11 +464,14 @@ kbd {
 .config { display: grid; gap: 14px; }
 .config-seccion { border: 1px solid var(--borde); border-radius: var(--radio); padding: 14px 16px; background: var(--superficie); }
 .config-seccion h3 { font-size: 14px; margin-bottom: 10px; }
+.config-seccion h4 { font-size: 13px; margin: 14px 0 6px; }
 .config-campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 16px; }
 .campo-config { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; min-width: 0; }
 .campo-config.ancho { grid-column: 1 / -1; }
 .campo-config .meta { font-weight: 400; }
 .campo-config select[multiple] { min-height: 120px; }
+.campo-config .casilla { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.campo-config .casilla input { width: auto; margin: 0; }
 .comprobaciones { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .comprobaciones li { display: grid; grid-template-columns: 22px 1fr; gap: 2px 8px; font-size: 13.5px; }
 .comprobaciones .icono { font-weight: 700; }
@@ -481,3 +491,39 @@ p.sugerencia { margin: 0 0 10px; }
 .carpetas-ocultas .casilla { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 13px; }
 .carpetas-ocultas input { width: auto; margin: 0; }
 .crear-token-manual input { width: auto; flex: 1; min-width: 220px; }
+
+/* Detalle de la tarea: el contenido se ajusta a su columna en vez de estirarla (las rejillas toman el ancho
+   del texto más largo si no se les permite encoger). */
+.modal-cuerpo > *, .ajuste-caja > *, .hilo > *, .lista-caja > *, .fusion-caja > *, .seccion-cuerpo > *, .aprobacion > * { min-width: 0; }
+.comentario-rev, .respuesta, .md { overflow-wrap: anywhere; }
+.md pre, .respuesta.md pre { max-width: 100%; white-space: pre-wrap; }
+.md table { display: block; max-width: 100%; overflow-x: auto; }
+.cab-acciones { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.modal-rejilla { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
+.modal-rejilla.sin-log { grid-template-columns: minmax(0, 1fr); }
+.modal-rejilla.sin-log .log { display: none; }
+@media (max-width: 900px) { .modal-rejilla { grid-template-columns: 1fr; } }
+
+/* Conversación: respuestas con formato, resumen sencillo de cada ajuste y detalle técnico plegado. */
+.respuesta .quien, .resumen-ajuste .quien, .resumen-ultimo .quien { font-size: 12px; font-weight: 700; color: var(--acento); margin-bottom: 2px; }
+.respuesta.md ul, .respuesta.md ol { margin: 4px 0; }
+.resumen-ajuste { background: var(--verde-suave); border: 1px solid var(--verde); border-radius: 8px; padding: 8px 12px; }
+.resumen-ajuste .quien { color: var(--verde); }
+.resumen-ajuste .md, .resumen-ultimo .md { font-size: 13.5px; }
+.resumen-ultimo { background: var(--superficie); border-radius: 8px; padding: 8px 12px; }
+.detalle-tecnico { margin-top: 6px; font-size: 12.5px; }
+.detalle-tecnico summary { cursor: pointer; color: var(--texto-suave); }
+.detalle-tecnico[open] summary { margin-bottom: 4px; }
+.md blockquote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid var(--borde); color: var(--texto-suave); }
+.md hr { border: 0; border-top: 1px solid var(--borde); margin: 10px 0; }
+.md a { color: var(--acento); }
+.tabla-md { max-width: 100%; overflow-x: auto; margin: 6px 0; }
+.tabla-md table { border-collapse: collapse; font-size: 12.5px; }
+.tabla-md th, .tabla-md td { border: 1px solid var(--borde); padding: 4px 8px; text-align: left; vertical-align: top; }
+.tabla-md th { background: var(--superficie-2); }
+
+/* Tareas terminadas (fusionadas o marcadas) en una sección aparte, y limpieza de ramas ya fusionadas. */
+.terminadas { margin-top: 14px; }
+.terminadas > summary { cursor: pointer; color: var(--texto-suave); font-weight: 600; margin-bottom: 8px; }
+.terminadas .tarjeta.tarea { opacity: .85; }
+.fila-limpiar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }

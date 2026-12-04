@@ -1,0 +1,6 @@
+{
+  "name": "panel-ia/phpstan",
+  "description": "PHPStan para revisar solo las lineas que cambia la IA (no se instala en tus proyectos).",
+  "require": { "phpstan/phpstan": "^2.1" },
+  "config": { "sort-packages": true }
+}

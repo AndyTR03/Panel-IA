@@ -25,14 +25,14 @@ const PROHIBIDOS = [
 
 // Formas conocidas de tokens y claves.
 const SECRETOS = [
-  { re: /glpat-[0-9A-Za-z_-]{20,}/, nombre: 'token de GitLab' },
-  { re: /\bsk-ant-[A-Za-z0-9_-]{20,}/, nombre: 'clave de Anthropic' },
-  { re: /\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/, nombre: 'token de GitHub' },
-  { re: /\bAKIA[0-9A-Z]{16}\b/, nombre: 'clave de AWS' },
-  { re: /\bxox[abpr]-[A-Za-z0-9-]{10,}/, nombre: 'token de Slack' },
-  { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, nombre: 'clave privada' },
-  { re: /^\s*(GITLAB_TOKEN|ANTHROPIC_API_KEY|MYSQL_LECTURA_CLAVE|DB_PASSWORD)\s*=\s*\S+/m, nombre: 'variable secreta con valor' },
-  { re: /https?:\/\/[^\s/:@]+:[^\s/@]+@/, nombre: 'usuario y clave dentro de una URL' },
+  { re: /glpat-[0-9A-Za-z_-]{20,}/, nombre: 'un token de GitLab' },
+  { re: /\bsk-ant-[A-Za-z0-9_-]{20,}/, nombre: 'una clave de Anthropic' },
+  { re: /\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/, nombre: 'un token de GitHub' },
+  { re: /\bAKIA[0-9A-Z]{16}\b/, nombre: 'una clave de AWS' },
+  { re: /\bxox[abpr]-[A-Za-z0-9-]{10,}/, nombre: 'un token de Slack' },
+  { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, nombre: 'una clave privada' },
+  { re: /^\s*(GITLAB_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MYSQL_LECTURA_CLAVE|DB_PASSWORD)\s*=\s*\S+/m, nombre: 'una variable secreta con valor' },
+  { re: /https?:\/\/[^\s/:@]+:[^\s/@]+@/, nombre: 'un usuario y clave dentro de una URL' },
 ];
 
 function archivosAPublicar() {
@@ -72,7 +72,7 @@ for (const ruta of archivos) {
   }
   const lineas = contenido.split(/\r?\n/);
   lineas.forEach((linea, i) => {
-    for (const s of SECRETOS) if (s.re.test(linea)) problemas.push(`${ruta}:${i + 1}: parece un ${s.nombre}.`);
+    for (const s of SECRETOS) if (s.re.test(linea)) problemas.push(`${ruta}:${i + 1}: parece ${s.nombre}.`);
     for (const p of palabras) if (linea.toLowerCase().includes(p)) problemas.push(`${ruta}:${i + 1}: contiene "${p}".`);
   });
 }

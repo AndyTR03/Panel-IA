@@ -2,13 +2,27 @@
   "name": "panel-ia",
   "version": "0.1.0",
   "private": true,
-  "description": "Panel local para que agentes de Claude Code resuelvan issues en ramas ia/ de los proyectos de Laragon",
+  "license": "MIT",
+  "description": "Panel local para que agentes de IA (Claude Code u OpenCode) hagan los cambios que pides en ramas ia/ de tus proyectos de Laragon",
   "main": "servidor.js",
   "scripts": {
     "start": "node servidor.js",
+    "test": "node test/ejecutar.js",
+    "doctor": "node herramientas/doctor.js",
     "revisar": "node herramientas/revisar-publicacion.js"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AndyTR03/Panel-IA.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AndyTR03/Panel-IA/issues"
+  },
+  "homepage": "https://github.com/AndyTR03/Panel-IA#readme",
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "playwright-core": "~1.61.1"
   }
 }

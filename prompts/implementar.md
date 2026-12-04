@@ -22,4 +22,8 @@ Archivos previstos: {{archivos}}
 - Lee los archivos antes de editarlos y copia el estilo del código que los rodea.
 - Después de editar archivos PHP, verifica la sintaxis con `php -l <archivo>`.
 - No borres ni reescribas código que no sea parte de tu paso.
-- Cuando termines, entrega el resultado con la herramienta de salida estructurada: qué hiciste y qué archivos tocaste.
+
+{{autorrevision}}
+(Tú respondes solo por tu paso: lo que corresponde a otros pasos lo harán otros agentes.)
+
+Cuando termines, entrega el resultado con la herramienta de salida estructurada: qué hiciste y qué archivos tocaste.

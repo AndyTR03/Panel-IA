@@ -1,0 +1,108 @@
+{
+  "_leeme": [
+    "Ejemplo de config/proyectos.json. No hace falta copiarlo: la pestaña Opciones de cada proyecto lo crea y lo edita.",
+    "Lo que no tiene pantalla todavía (qa y qa.guardado) se agrega a mano siguiendo este ejemplo.",
+    "Las claves que empiezan con _ son comentarios: el panel las ignora.",
+    "config/proyectos.json tiene claves del usuario de prueba: nunca lo subas (está en .gitignore)."
+  ],
+  "excluir": ["carpeta-que-no-es-proyecto"],
+  "proyectos": {
+    "mi-sistema": {
+      "_leeme": "Carpeta C:\\laragon\\www\\mi-sistema (se ve en http://mi-sistema.test).",
+      "php": "php-8.3.16-Win32-vs16-x64",
+      "node": "node-v20.18.0-win-x64",
+      "compilar": "npm run build",
+      "_salidasCompilacion": "Lo que genera 'compilar' (por defecto public/js/, public/css/ y public/mix-manifest.json).",
+      "salidasCompilacion": ["public/build/"],
+      "pruebas": "php vendor/bin/phpunit tests/Feature",
+      "instrucciones": "Sistema multiempresa: cada empresa tiene su propia base de datos.",
+      "_copia": "Trabajar en una copia aparte (datos/copias/<proyecto>): tu carpeta queda libre mientras la IA trabaja.",
+      "copia": true,
+      "_paralelo": "Tareas a la vez en este proyecto (1 a 4), cada una en su copia. Necesita copia: true.",
+      "paralelo": 2,
+      "_motor": "Opcional: claude u opencode (vacío = el del panel). modelo solo aplica a OpenCode: proveedor/modelo.",
+      "motor": "opencode",
+      "modelo": "ollama/qwen3-coder:30b",
+      "_sinHooks": "Opcional: true si los hooks de git del proyecto (husky, lint-staged…) no deben correr en los commits de la IA.",
+      "sinHooks": true,
+      "_issues": "Solo si los issues están en otro repo que el remoto origin (mismo GitLab o GitHub): grupo/subgrupo/repo, dueño/repo o su URL.",
+      "issues": "mi-grupo/mi-sistema-issues",
+      "_relacionados": "Otros proyectos de Laragon que la IA puede LEER (por ejemplo, la documentación).",
+      "relacionados": ["mi-sistema-docs"],
+      "_editables": "Otros proyectos que la IA puede EDITAR cuando la tarea lo necesita (en su copia y rama ia/, sin commits suyos).",
+      "editables": ["mi-api"],
+      "_api": "El proyecto que arma los PDF y envía a la DIAN (local: su copia para probar en tu equipo, opcional).",
+      "api": { "repo": "mi-api" },
+      "qa": {
+        "_leeme": "Usuario de una empresa de prueba. host: el subdominio con que se entra a esa empresa.",
+        "host": "demo.mi-sistema.test",
+        "usuario": "demo@correo.com",
+        "clave": "clave-de-prueba",
+        "guardado": {
+          "_leeme": [
+            "Empresa de prueba CON guardado (herramientas/agentes/navegar.js --guardar): el panel copia estas bases a otras",
+            "llamadas panelqa_* una vez al día, aplica 'sql' a las copias, exige que cada consulta de 'verificar' dé 0 y",
+            "abre la aplicación con 'entorno'. Antes de abrir nada confirma con 'comprobar' que la configuración ya resuelta",
+            "usa las copias. {dian} es la dirección de la DIAN simulada del panel y {api} la del API de prueba.",
+            "Las bases reales nunca se tocan: el usuario MySQL del panel (panelqa) solo tiene permiso sobre panelqa_*."
+          ],
+          "bases": {
+            "mi_sistema": "panelqa_sistema",
+            "mi_sistema_demo": "panelqa_sistema_demo"
+          },
+          "usuarios": {
+            "mi_sistema_demo": "panelqa_sistema_demo"
+          },
+          "sql": [
+            "UPDATE panelqa_sistema.empresas SET base_datos = CONCAT('panelqa_sin_acceso_', id) WHERE base_datos <> 'mi_sistema_demo'",
+            "UPDATE panelqa_sistema.empresas SET base_datos = 'panelqa_sistema_demo' WHERE base_datos = 'mi_sistema_demo'",
+            "UPDATE panelqa_sistema_demo.configuracion SET url_facturacion = '{dian}', mail_host = '', mail_password = ''",
+            "UPDATE panelqa_sistema_demo.integraciones SET url = 'http://127.0.0.1:9'"
+          ],
+          "verificar": [
+            "SELECT COUNT(*) FROM panelqa_sistema.empresas WHERE base_datos NOT LIKE 'panelqa\\_%'",
+            "SELECT COUNT(*) FROM panelqa_sistema_demo.configuracion WHERE COALESCE(mail_host, '') <> ''"
+          ],
+          "entorno": {
+            "DB_DATABASE": "panelqa_sistema",
+            "QUEUE_CONNECTION": "sync",
+            "CACHE_STORE": "array"
+          },
+          "comprobar": {
+            "database.connections.mysql.database": "panelqa_sistema",
+            "database.connections.mysql.username": "panelqa",
+            "mail.default": "log",
+            "services.facturacion.url": "{api}"
+          },
+          "api": {
+            "repo": "mi-api",
+            "bases": { "mi_api": "panelqa_api" },
+            "sql": [
+              "UPDATE panelqa_api.software SET url = '{dian}'",
+              "UPDATE panelqa_api.users SET mail_host = '', mail_password = ''"
+            ],
+            "verificar": [
+              "SELECT COUNT(*) FROM panelqa_api.software WHERE url LIKE '%dian.gov.co%'",
+              "SELECT COUNT(*) FROM panelqa_api.users WHERE COALESCE(mail_host, '') <> ''"
+            ],
+            "entorno": {
+              "DB_DATABASE": "panelqa_api",
+              "QUEUE_CONNECTION": "sync",
+              "CACHE_STORE": "array"
+            },
+            "comprobar": {
+              "database.connections.mysql.database": "panelqa_api",
+              "database.connections.mysql.username": "panelqa",
+              "mail.default": "log"
+            },
+            "variable": "FACTURACION_API_URL",
+            "ruta": "/api/"
+          }
+        }
+      }
+    },
+    "mi-api": {
+      "php": "php-8.3.16-Win32-vs16-x64"
+    }
+  }
+}

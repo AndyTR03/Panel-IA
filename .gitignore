@@ -1,11 +1,15 @@
 # Datos y configuración personales: nunca se suben.
 .env
 .env.*
+!.env.example
 config/proyectos.json
 datos/
+# Notas y transcripciones personales.
+contexto.txt
 
 # Claude Code local de quien lo usa.
 .claude/settings.local.json
 
 node_modules/
 *.log
+herramientas/php/phpstan/vendor/

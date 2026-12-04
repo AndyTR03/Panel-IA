@@ -3,7 +3,7 @@
 // ---------- Utilidades ----------
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// esc() y md() están en markdown.js (se carga antes que este archivo).
 
 const ESTADOS = {
   en_cola: ['En cola', 'gris'],
@@ -25,6 +25,9 @@ const ETAPAS = [
 const NOMBRE_ETAPA = Object.fromEntries([...ETAPAS, ['comentarios', 'Ajuste'], ['preguntar', 'Pregunta']]);
 const nombreEtapa = (id) => NOMBRE_ETAPA[id] || id;
 const ACTIVAS = ['en_cola', 'ejecutando', 'esperando_aprobacion', 'pausada'];
+const esPrincipal = (rama) => rama === 'master' || rama === 'main';
+const marcaRama = (rama) => (esPrincipal(rama) ? '' : ' <span class="aviso-rama">(no es master)</span>');
+const confirmarRama = (rama) => esPrincipal(rama) || confirm(`Las tareas van a partir de ${rama}, no de master. ¿Seguir?`);
 const RETOMABLES = ['fallida', 'cancelada', 'interrumpida', 'pausada'];
 const horaCorta = (fecha) => new Date(fecha).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
 const RESPUESTAS = {
@@ -34,8 +37,9 @@ const RESPUESTAS = {
   pregunta: ['Pregunta', 'azul'],
 };
 
-function badgeEstado(estado) {
-  const [texto, color] = ESTADOS[estado] || [estado, 'gris'];
+function badgeEstado(estado, pausaUsuario = false, actualizarContexto = false) {
+  const [texto, color] = estado === 'pausada' && actualizarContexto ? ['En pausa: actualizar contexto', 'ambar']
+    : estado === 'pausada' && pausaUsuario ? ['En pausa', 'ambar'] : ESTADOS[estado] || [estado, 'gris'];
   return `<span class="badge ${color}">${esc(texto)}</span>`;
 }
 
@@ -50,53 +54,11 @@ function hace(fecha) {
 
 const hora = (fecha) => new Date(fecha).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const dinero = (n) => (n ? `$${Number(n).toFixed(2)}` : '$0.00');
-
-// imagen(url): dirección local de una imagen del texto (las del issue que descargó el panel) o null.
-function md(textoMd, imagen = null) {
-  const inline = (s) => esc(s)
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
-      const local = imagen ? imagen(url) : null;
-      return local
-        ? `<a href="${local}" target="_blank" rel="noopener"><img class="img-md" src="${local}" alt="${alt}"></a>`
-        : `<span class="meta">[imagen: ${alt || 'sin nombre'}]</span>`;
-    })
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  let html = '';
-  let enCodigo = false;
-  let lista = null;
-  const cerrarLista = () => { if (lista) { html += `</${lista}>`; lista = null; } };
-  for (const linea of String(textoMd || '').split('\n')) {
-    if (linea.trim().startsWith('```')) {
-      cerrarLista();
-      html += enCodigo ? '</code></pre>' : '<pre><code>';
-      enCodigo = !enCodigo;
-      continue;
-    }
-    if (enCodigo) { html += `${esc(linea)}\n`; continue; }
-    let m;
-    if ((m = linea.match(/^(#{1,4})\s+(.*)/))) {
-      cerrarLista();
-      const n = Math.min(m[1].length + 2, 6);
-      html += `<h${n}>${inline(m[2])}</h${n}>`;
-    } else if ((m = linea.match(/^\s*[-*]\s+(.*)/))) {
-      if (lista !== 'ul') { cerrarLista(); html += '<ul>'; lista = 'ul'; }
-      html += `<li>${inline(m[1])}</li>`;
-    } else if ((m = linea.match(/^\s*\d+[.)]\s+(.*)/))) {
-      if (lista !== 'ol') { cerrarLista(); html += '<ol>'; lista = 'ol'; }
-      html += `<li>${inline(m[1])}</li>`;
-    } else if (!linea.trim()) {
-      cerrarLista();
-    } else if (lista) {
-      html = html.replace(/<\/li>$/, `<br>${inline(linea.trim())}</li>`);
-    } else {
-      html += `<p>${inline(linea)}</p>`;
-    }
-  }
-  cerrarLista();
-  if (enCodigo) html += '</code></pre>';
-  return html;
-}
+// De dónde salen los issues de cada proyecto (lo dice su remoto origin).
+const FUENTES = { gitlab: 'GitLab', github: 'GitHub' };
+const conIssues = (remoto) => Boolean(remoto && FUENTES[remoto.tipo]);
+const fuente = (remoto) => (remoto && FUENTES[remoto.tipo]) || 'el remoto';
+const sitioDe = (url) => (/^https?:\/\/(www\.)?github\.com\//i.test(String(url || '')) ? 'GitHub' : 'GitLab');
 
 async function api(metodo, ruta, cuerpo) {
   const r = await fetch(ruta, {
@@ -156,18 +118,19 @@ const E = {
   errorIssues: null,
   buscar: '',
   filtrosIssues: { etiqueta: '', orden: 'updated_at:desc', asignado: '' }, // como en GitLab; se recuerdan por proyecto
-  etiquetas: null, // etiquetas del proyecto en GitLab: [{ nombre, color, texto, abiertos }]
-  autores: null, // miembros del proyecto en GitLab (posibles autores): [{ usuario, nombre }]
+  etiquetas: null, // etiquetas del proyecto en GitLab o GitHub: [{ nombre, color, texto, abiertos }] (GitHub no da abiertos)
+  autores: null, // miembros del proyecto (posibles autores): [{ usuario, nombre }]
   seleccion: new Set(),
   ramaBase: null,
   tareas: [],
   lecciones: null,
   diseno: null, // guía de diseño del proyecto: { texto, referencias, actualizada, origen, generando, error }
+  documentacion: undefined, // manual del sistema que usan los agentes: { nombre, total, modulos } o null si no tiene
   modal: null, // { tipo: 'tarea', id, datos } | { tipo: 'diff', datos }
   capturas: { ajuste: [], peticion: [] }, // capturas por enviar: [{ nombre, datos (data URL) }]; también "issue-<iid>"
   notas: {}, // info adicional para la IA de cada issue marcado: { [iid]: texto }
   adjuntosDe: null, // tarea a la que pertenecen las del ajuste
-  configProyecto: null, // pestaña Ajustes: { config, opciones } del proyecto actual
+  configProyecto: null, // pestaña Opciones: { config, opciones } del proyecto actual
 };
 
 // ---------- Carga de datos ----------
@@ -175,6 +138,8 @@ const E = {
 async function cargarEstado() {
   try {
     E.estado = await api('GET', '/api/estado');
+    // Versión con la que se abrió esta pestaña: si el panel se actualiza, la página vieja lo avisa.
+    if (!E.versionPagina) E.versionPagina = `${E.estado.version}|${E.estado.web}`;
   } catch (e) {
     E.estado = null;
   }
@@ -199,7 +164,7 @@ async function cargarDetalle() {
     E.detalle = d;
     E.errorDetalle = null;
     if (!E.ramaBase || !d.ramas.includes(E.ramaBase)) {
-      E.ramaBase = d.ramaActual.startsWith('ia/') ? (d.ramaAntesDeProbar || d.ramas[0]) : d.ramaActual;
+      E.ramaBase = ['master', 'main'].find((r) => d.ramas.includes(r)) || d.ramas[0];
     }
     if (primeraVez) return renderPrincipal();
     // Refresco parcial: la pestaña Issues no se repinta para no borrar lo que se está escribiendo.
@@ -274,7 +239,7 @@ async function cargarEtiquetas() {
   if (E.issues) renderListaIssues(); // para pintar las etiquetas con su color
 }
 
-// Etiqueta con el color de GitLab; al hacer clic filtra por ella.
+// Etiqueta con su color de GitLab o GitHub; al hacer clic filtra por ella.
 function chipEtiqueta(nombre) {
   const e = (E.etiquetas || []).find((x) => x.nombre === nombre);
   const color = (c) => /^#[0-9a-f]{3,8}$/i.test(c || '');
@@ -337,7 +302,7 @@ async function cargarIssues() {
   renderListaIssues();
 }
 
-// GitLab entrega de a 100; esto agrega la página siguiente a la lista.
+// GitLab y GitHub entregan de a 100; esto agrega la página siguiente a la lista.
 async function cargarMasIssues() {
   const nombre = E.actual;
   const numero = consultaIssuesActual;
@@ -410,6 +375,7 @@ function seleccionarProyecto(nombre) {
   E.etiquetas = null;
   E.autores = null;
   E.configProyecto = null;
+  E.ramasFusionadas = null;
   E.filtrosIssues = leerFiltrosIssues(nombre);
   guardarPreferencia('proyecto', nombre);
   actualizarDireccion();
@@ -428,7 +394,11 @@ function renderEstadoGlobal() {
     return;
   }
   $('#estado-global').innerHTML = [
-    s.gitlab ? '<span class="chip verde">GitLab conectado</span>' : '<button class="chip ambar boton-chip" data-accion="configuracion" title="Agrega tu token de GitLab en Configuración">GitLab sin token</button>',
+    E.versionPagina && `${s.version}|${s.web}` !== E.versionPagina
+      ? '<button class="chip acento boton-chip" data-accion="recargar" title="El panel se actualizó mientras tenías esta pestaña abierta">Panel actualizado · Recargar</button>' : '',
+    ...Object.entries(FUENTES).filter(([tipo]) => s[tipo] || E.proyectos.some((p) => p.remoto && p.remoto.tipo === tipo)).map(([tipo, nombre]) => (s[tipo]
+      ? `<span class="chip verde">${nombre} conectado</span>`
+      : `<button class="chip ambar boton-chip" data-accion="configuracion" title="Agrega tu token de ${nombre} en Configuración">${nombre} sin token</button>`)),
     s.claude ? `<span class="chip verde" title="${esc(s.claude)}">Claude Code listo</span>` : '<button class="chip rojo boton-chip" data-accion="configuracion" title="Cómo instalarlo y configurarlo">Claude Code no encontrado</button>',
     `<span class="chip" title="Se cambia en Configuración">${s.aprobarPlan ? 'Apruebas cada plan' : 'Trabaja sola: te avisa con la rama'}</span>`,
     s.avisos
@@ -449,15 +419,22 @@ function renderLista() {
     if (p.esperando) marcas.push(`<span class="mini ambar" title="Planes esperando tu aprobación">${p.esperando}</span>`);
     if (p.enCola) marcas.push(`<span class="mini gris" title="Tareas en cola">${p.enCola}</span>`);
     if (p.leccionesPropuestas) marcas.push(`<span class="mini acento" title="Lecciones por revisar">${p.leccionesPropuestas}</span>`);
-    return `<button class="proyecto ${p.nombre === E.actual ? 'activo' : ''}" data-accion="proyecto" data-nombre="${esc(p.nombre)}" ${p.git ? '' : 'disabled'}>
+    // Un proyecto sin historial (por ejemplo, descargado como .zip) se prepara con un clic.
+    if (!p.git) {
+      return `<div class="proyecto sin-preparar">
+        <span class="p-nombre">${esc(p.nombre)}</span>
+        <span class="p-meta">Falta prepararlo · <button class="enlace" data-accion="preparar-proyecto" data-nombre="${esc(p.nombre)}">Preparar</button></span>
+      </div>`;
+    }
+    return `<button class="proyecto ${p.nombre === E.actual ? 'activo' : ''}" data-accion="proyecto" data-nombre="${esc(p.nombre)}">
       <span class="p-nombre">${esc(p.nombre)}</span>${marcas.join('')}
-      <span class="p-meta">${p.git ? `${esc(p.rama || '')}${p.remoto && p.remoto.tipo === 'gitlab' ? '' : ' · sin GitLab'}` : 'sin git'}</span>
+      <span class="p-meta">${p.git ? `${esc(p.rama || '')}${conIssues(p.remoto) ? '' : ' · sin GitLab ni GitHub'}` : 'sin git'}</span>
     </button>`;
   };
   const conGit = visibles.filter((p) => p.git);
   const sinGit = visibles.filter((p) => !p.git);
   $('#lista-proyectos').innerHTML = `${conGit.map(item).join('')}
-    ${sinGit.length ? `<details class="sin-git"><summary>Sin git (${sinGit.length})</summary>${sinGit.map(item).join('')}</details>` : ''}
+    ${sinGit.length ? `<details class="sin-git"><summary>Sin preparar (${sinGit.length})</summary>${sinGit.map(item).join('')}</details>` : ''}
     ${!visibles.length ? `<p class="nota">${E.proyectos.length ? 'No hay proyectos que coincidan.' : 'No encontré proyectos. Revisa la carpeta de proyectos en <button class="enlace" data-accion="configuracion">Configuración</button>.'}</p>` : ''}`;
 }
 
@@ -492,7 +469,9 @@ function renderCabecera() {
   const remoto = d.remoto && d.remoto.web ? `<a href="${esc(d.remoto.web)}" target="_blank" rel="noopener">${esc(d.remoto.ruta)}</a>` : 'sin remoto';
   // Una tarea interrumpida puede haber dejado el proyecto en su rama; eso no es "probar".
   const interrumpida = E.tareas.find((t) => t.estado === 'interrumpida' && t.rama === d.ramaActual);
-  const probando = d.ramaActual.startsWith('ia/') && !interrumpida && !d.ocupado;
+  const copia = Boolean(d.config && d.config.copia);
+  const enCopias = (d.tareasActivas || (d.tareaActiva ? [d.tareaActiva] : [])).filter((id) => id !== d.tareaCarpeta);
+  const probando = d.ramaActual.startsWith('ia/') && !interrumpida && !carpetaEnUso(d);
   el.innerHTML = `
     <div class="cab-proyecto">
       <div class="cab-titulo">
@@ -505,7 +484,11 @@ function renderCabecera() {
         ${d.totalCambios ? `<span class="chip ambar" title="${esc(d.cambios.join('\n'))}">${d.totalCambios} archivo(s) sin commitear</span>` : '<span class="chip verde">Sin cambios pendientes</span>'}
         <a class="boton secundario chico" href="${esc(d.url)}" target="_blank" rel="noopener">Abrir ${esc(d.url.replace('http://', ''))} ↗</a>
       </div>
-      ${d.ocupado ? `<div class="banner azul"><strong>La IA está trabajando en esta carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine. <button class="enlace" data-accion="ver-tarea" data-id="${esc(d.tareaActiva)}">Ver progreso</button></div>` : ''}
+      ${d.tareaCarpeta ? `<div class="banner azul"><strong>La IA está ajustando <code>${esc(d.ramaActual)}</code> en tu carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine. <button class="enlace" data-accion="ver-tarea" data-id="${esc(d.tareaCarpeta)}">Ver progreso</button></div>` : ''}
+      ${d.fusionando ? `<div class="banner azul"><strong>Fusionando en tu carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine. <button class="enlace" data-accion="ver-tarea" data-id="${esc(d.fusionando)}">Ver progreso</button></div>` : ''}
+      ${enCopias.length ? `<div class="banner azul">${copia
+        ? `<strong>${enCopias.length > 1 ? `La IA está trabajando en ${enCopias.length} tareas a la vez, cada una en su copia de trabajo.` : 'La IA está trabajando en su copia de trabajo.'}</strong> Tu carpeta queda libre: puedes seguir trabajando y probar otras ramas.`
+        : `<strong>La IA está trabajando en esta carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine.`} ${enCopias.map((id) => `<button class="enlace" data-accion="ver-tarea" data-id="${esc(id)}">${enCopias.length > 1 ? `Ver ${esc(nombreCorto(id))}` : 'Ver progreso'}</button>`).join(' · ')}</div>` : ''}
       ${probando ? `<div class="banner verde">Estás probando <code>${esc(d.ramaActual)}</code> en ${esc(d.url)}.
         ${d.ramaAntesDeProbar ? `<button class="boton chico" data-accion="volver">Volver a ${esc(d.ramaAntesDeProbar)}</button>` : ''}</div>` : ''}
       ${interrumpida && !d.ocupado ? `<div class="banner rojo"><span>La tarea <strong>${esc(interrumpida.issue.titulo)}</strong> se interrumpió y dejó el proyecto en <code>${esc(d.ramaActual)}</code>.</span>
@@ -521,8 +504,8 @@ function renderPestanas() {
     ['issues', 'Issues'],
     ['tareas', `Tareas${activas ? ` <span class="mini azul">${activas}</span>` : ''}`],
     ['ramas', `Ramas IA${E.detalle.ramasIa.length ? ` <span class="mini gris">${E.detalle.ramasIa.length}</span>` : ''}`],
-    ['lecciones', `Lecciones${E.detalle.lecciones.propuestas ? ` <span class="mini acento" title="Por revisar">${E.detalle.lecciones.propuestas}</span>` : ''}`],
-    ['ajustes', 'Ajustes'],
+    ['lecciones', `Conocimiento${E.detalle.lecciones.propuestas ? ` <span class="mini acento" title="Lecciones por revisar">${E.detalle.lecciones.propuestas}</span>` : ''}`],
+    ['ajustes', 'Opciones'],
   ];
   el.innerHTML = pestanas.map(([id, texto]) =>
     `<button class="pestana ${E.pestana === id ? 'activa' : ''}" data-accion="pestana" data-id="${id}">${texto}</button>`).join('');
@@ -547,7 +530,7 @@ function renderBienvenida() {
     <ol>
       <li>Instala Laragon y pon tus proyectos (con git) en su carpeta <code>www</code>.</li>
       <li>Instala Claude Code y ejecuta <code>claude</code> una vez en una terminal para iniciar sesión.</li>
-      <li>Abre <strong>Configuración</strong>: revisa la carpeta de Laragon y, si usas GitLab, pega tu token (permiso <code>read_api</code>).</li>
+      <li>Abre <strong>Configuración</strong>: revisa la carpeta de Laragon y, si tus issues están en GitLab o GitHub, pega tu token.</li>
       <li>Elige un proyecto en la lista de la izquierda.</li>
     </ol>
     <div class="fila-botones"><button class="boton" data-accion="configuracion">Abrir configuración</button></div>
@@ -586,20 +569,30 @@ function campoCommit(d, clave, etiqueta, ayuda) {
 
 function renderConfiguracion(d) {
   const cab = `<div class="modal-cab"><div><h2>Configuración</h2>
-      <div class="meta">Solo necesitas el token de GitLab: lo demás se detecta solo. Se guarda en el archivo <code>.env</code> del panel, solo en tu equipo.</div></div>
+      <div class="meta">Solo necesitas el token de GitLab o de GitHub (donde estén tus issues): lo demás se detecta solo. Se guarda en el archivo <code>.env</code> del panel, solo en tu equipo.</div></div>
     <button class="cerrar" data-accion="cerrar-modal" aria-label="Cerrar">✕</button></div>`;
-  if (!d) return `${cab}<div class="modal-cuerpo"><p class="nota">Comprobando Laragon, Git, Claude Code y GitLab…</p></div>`;
+  if (!d) return `${cab}<div class="modal-cuerpo"><p class="nota">Comprobando Laragon, Git, Claude Code y los issues…</p></div>`;
   const comprobaciones = d.comprobaciones.map((c) => `<li class="${c.ok ? 'ok' : 'mal'}"><span class="icono">${c.ok ? '✔' : '✖'}</span>
     <span><strong>${esc(c.nombre)}</strong>: ${esc(c.detalle)}</span>
     ${c.ayuda ? `<span class="ayuda">${esc(c.ayuda)}${c.enlace ? ` <a href="${esc(c.enlace.url)}" target="_blank" rel="noopener">${esc(c.enlace.texto)} ↗</a>` : ''}</span>` : ''}</li>`).join('');
   // Lo técnico va cerrado; se abre solo si algo de eso falla.
-  const fallaAvanzado = d.comprobaciones.some((c) => !c.ok && ['Claude Code', 'Laragon', 'PHP de Laragon', 'Proyectos'].includes(c.nombre));
+  const fallaAvanzado = d.comprobaciones.some((c) => !c.ok && ['Claude Code', 'OpenCode', 'Laragon', 'PHP de Laragon', 'Proyectos'].includes(c.nombre));
   const token = d.token.guardado ? `Guardado (termina en ${d.token.final}). Vacío = no cambia` : 'Pega aquí el token';
   const crearToken = d.gitlab.length
     ? `<p class="meta">Tus proyectos usan ${d.gitlab.map((g) => `<strong>${esc(g.host)}</strong>`).join(', ')} (lo saco del remoto <code>origin</code> de cada uno). Pulsa el botón: se abre GitLab con el nombre y el permiso <code>read_api</code> ya marcados; pulsa <strong>Create token</strong>, cópialo y pégalo aquí.</p>
       <div class="fila-botones">${d.gitlab.map((g) => `<a class="boton secundario chico" href="${esc(g.url)}" target="_blank" rel="noopener">Crear token en ${esc(g.host)} ↗</a>`).join('')}</div>`
     : `<p class="meta">Ninguno de tus proyectos tiene un remoto de GitLab todavía: no hace falta token, puedes trabajar con <strong>Peticiones propias</strong>. Los issues se leen del GitLab del remoto <code>origin</code> de cada proyecto. Si quieres crear el token desde ya, escribe la dirección de tu GitLab:</p>
       <div class="fila-botones crear-token-manual"><input id="gitlab-manual" placeholder="gitlab.com o git.tuempresa.com" spellcheck="false"><button class="boton secundario chico" data-accion="crear-token-manual">Crear token ↗</button></div>`;
+  const gh = d.github;
+  const tokenGithub = gh.token.guardado ? `Guardado (termina en ${gh.token.final}). Vacío = no cambia`
+    : gh.gh ? 'Vacío = usa tu sesión de GitHub CLI' : 'Pega aquí el token';
+  const bloqueGithub = `<h4>GitHub</h4>
+      <p class="meta">${gh.repos ? `${gh.repos} de tus proyectos están en GitHub.` : 'Ninguno de tus proyectos está en GitHub todavía.'} Pulsa el botón: se abre GitHub con el nombre y el permiso <strong>Issues: solo lectura</strong> ya puestos; en <strong>Repository access</strong> elige tus repositorios, pulsa <strong>Generate token</strong>, cópialo y pégalo aquí.${gh.gh ? ' Mientras no pegues uno, se usa tu sesión de GitHub CLI (<code>gh</code>).' : ' Los repositorios públicos se leen aun sin token.'}</p>
+      <div class="fila-botones"><a class="boton secundario chico" href="${esc(gh.url)}" target="_blank" rel="noopener">Crear token en GitHub ↗</a></div>
+      <div class="config-campos">
+        ${campoConfig(d, 'GITHUB_TOKEN', 'Token de GitHub', 'Solo se usa para leer issues y sus imágenes: el panel nunca sube nada a GitHub.', { tipo: 'password', placeholder: tokenGithub })}
+      </div>
+      ${gh.token.guardado ? '<div class="fila-botones"><button class="boton fantasma chico" data-accion="quitar-token" data-proveedor="github">Quitar el token de GitHub</button></div>' : ''}`;
   const modelo = d.valores.CLAUDE_MODELO || '';
   const modelos = [['', 'El predeterminado de tu Claude Code'], ['opus', 'Opus (el más capaz)'], ['sonnet', 'Sonnet (más rápido)'], ['haiku', 'Haiku (el más rápido y económico)']];
   if (modelo && !modelos.some(([v]) => v === modelo)) modelos.push([modelo, modelo]);
@@ -609,16 +602,23 @@ function renderConfiguracion(d) {
   return `${cab}<div class="modal-cuerpo"><form id="form-config" class="config" autocomplete="off">
     <section class="config-seccion"><h3>Estado</h3><ul class="comprobaciones">${comprobaciones}</ul>
       <div class="fila-botones"><button class="boton secundario chico" data-accion="comprobar-configuracion">Volver a comprobar</button></div></section>
-    <section class="config-seccion"><h3>1. Token de GitLab</h3>
+    <section class="config-seccion"><h3>1. Issues (GitLab o GitHub)</h3>
+      <p class="meta">Solo el de donde estén tus issues. Sin ninguno, igual puedes trabajar con <strong>Peticiones propias</strong>.</p>
+      <h4>GitLab</h4>
       ${crearToken}
       <div class="config-campos">
-        ${campoConfig(d, 'GITLAB_TOKEN', 'Token', 'Solo se usa para leer issues y sus imágenes: el panel nunca sube nada a GitLab.', { tipo: 'password', placeholder: token })}
+        ${campoConfig(d, 'GITLAB_TOKEN', 'Token de GitLab', 'Solo se usa para leer issues y sus imágenes: el panel nunca sube nada a GitLab.', { tipo: 'password', placeholder: token })}
       </div>
-      ${d.token.guardado ? '<div class="fila-botones"><button class="boton fantasma chico" data-accion="quitar-token">Quitar el token guardado</button></div>' : ''}</section>
+      ${d.token.guardado ? '<div class="fila-botones"><button class="boton fantasma chico" data-accion="quitar-token" data-proveedor="gitlab">Quitar el token de GitLab</button></div>' : ''}
+      ${bloqueGithub}</section>
     <section class="config-seccion"><h3>2. Cómo trabaja la IA</h3><div class="config-campos">
       ${siNoConfig(d, 'APROBAR_PLAN', 'Aprobar cada plan antes de implementar', 'No = la IA trabaja sola y te avisa con la rama lista para probar.')}
+      ${campoTareasALaVez(d)}
+      ${siNoConfig(d, 'LECCIONES', 'Aprender de los errores', 'Después de cada tarea y de cada ajuste que pidas, un agente convierte lo que salió mal (revisión, pruebas, lo que corregiste al probar) en reglas para no repetirlo.')}
+      ${siNoConfig(d, 'LECCIONES_AUTO', 'Usar lo aprendido sin esperar mi aprobación', 'Sí = cada lección nueva se usa desde la próxima tarea y la revisas cuando quieras en Conocimiento. No = espera a que la aceptes.')}
+      ${siNoConfig(d, 'FUSION_IA', 'Resolver conflictos con IA al fusionar', 'Si tu rama cambió las mismas líneas que la de la IA, un agente une los dos cambios. Si no puede, no se fusiona nada.')}
       <label class="campo-config">Modelo <select name="CLAUDE_MODELO">${modelos.map(([v, t]) => `<option value="${esc(v)}" ${v === modelo ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-        <span class="meta">Con el predeterminado, la revisión de código usa Sonnet para ir más rápido.</span></label>
+        <span class="meta">Con el predeterminado, todos los agentes usan el mismo modelo que tu Claude Code en el chat.</span></label>
       ${campoCommit(d, 'FORMATO_COMMIT_ISSUE', 'Commit de un issue', '<code>{numero}</code> = número del issue, <code>{texto}</code> = explicación breve.')}
       ${campoCommit(d, 'FORMATO_COMMIT_PETICION', 'Commit de una petición propia', '<code>{tipo}</code> = Feature o Fix, <code>{texto}</code> = explicación breve.')}
     </div></section>
@@ -627,6 +627,10 @@ function renderConfiguracion(d) {
         ${campoConfig(d, 'LARAGON_DIR', 'Carpeta de Laragon', 'Se detecta sola. De ahí salen PHP, Node y MySQL.')}
         ${campoConfig(d, 'LARAGON_WWW', 'Carpeta de proyectos', 'Vacío = la carpeta www de Laragon.')}
         ${campoConfig(d, 'CLAUDE_BIN', 'Comando de Claude Code', 'Vacío = <code>claude</code>. Si no lo encuentra, pon la ruta que muestra <code>where claude</code> en una terminal.')}
+        <label class="campo-config">Motor de los agentes <select name="MOTOR">${[['claude', 'Claude Code'], ['opencode', 'OpenCode (Ollama, OpenRouter, OpenAI…)']].map(([v, t]) => `<option value="${v}" ${(d.valores.MOTOR || d.defectos.MOTOR || 'claude') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          <span class="meta">El de todos los proyectos; cada proyecto puede elegir otro en sus Opciones. OpenCode usa el modelo de abajo.</span></label>
+        ${campoConfig(d, 'OPENCODE_MODELO', 'Modelo de OpenCode', 'Como <code>proveedor/modelo</code>, por ejemplo <code>ollama/qwen3-coder:30b</code> u <code>openrouter/deepseek/deepseek-chat</code>. Lista: <code>opencode models</code>.', { placeholder: '' })}
+        ${campoConfig(d, 'OPENCODE_BIN', 'Comando de OpenCode', 'Vacío = <code>opencode</code>.')}
         ${campoConfig(d, 'GITLAB_ALIAS', 'Alias de GitLab', 'Solo si algunos remotos usan un nombre viejo de tu GitLab: <code>nombre_viejo=nombre_nuevo</code>.', { placeholder: '' })}
         ${siNoConfig(d, 'BD_LECTURA', 'Consultas de solo lectura a MySQL', 'Los agentes pueden leer la base de datos del proyecto (con los datos de su .env); nunca modificarla.')}
         ${siNoConfig(d, 'AVISOS_WINDOWS', 'Avisos de Windows', 'Te avisa cuando una rama queda lista o una tarea falla.')}
@@ -636,6 +640,15 @@ function renderConfiguracion(d) {
     </details>
     <div class="fila-botones"><button class="boton" data-accion="guardar-configuracion">Guardar</button></div>
   </form></div>`;
+}
+
+// Cuántas tareas trabajan a la vez sumando todos los proyectos. Cuántas en un mismo proyecto se elige en sus Opciones.
+function campoTareasALaVez(d) {
+  const actual = Number(d.valores.MAX_TAREAS_PARALELO || d.defectos.MAX_TAREAS_PARALELO || 1);
+  const opciones = Array.from({ length: 8 }, (_, i) => i + 1)
+    .map((n) => `<option value="${n}" ${n === actual ? 'selected' : ''}>${n === 1 ? '1 (una tras otra)' : n}</option>`).join('');
+  return `<label class="campo-config">Tareas a la vez (todos los proyectos) <select name="MAX_TAREAS_PARALELO">${opciones}</select>
+    <span class="meta">Las demás esperan en la cola. Cuántas puede tener cada proyecto se elige en sus <strong>Opciones</strong>. Más tareas a la vez terminan antes, pero gastan tu plan de IA más rápido y usan más el computador.</span></label>`;
 }
 
 async function abrirConfiguracion() {
@@ -681,9 +694,13 @@ function renderAjustesProyecto(el) {
   const info = (texto, actual) => (texto && !actual ? `<span class="sugerencia">${esc(texto)}</span>` : '');
   const conectados = (s.conectados || []).map((x) => `<p class="sugerencia">Su <code>.env</code> apunta a <strong>${esc(x.nombre)}.test</strong> (<code>${esc(x.variable)}</code>).
     <button class="enlace" data-accion="usar-sugerencia" data-campo="api_repo" data-valor="${esc(x.nombre)}">Usarlo como API de los PDF</button> ·
-    <button class="enlace" data-accion="usar-sugerencia" data-campo="relacionados" data-valor="${esc(x.nombre)}">Agregarlo a relacionados</button></p>`).join('');
+    <button class="enlace" data-accion="usar-sugerencia" data-campo="editables" data-valor="${esc(x.nombre)}">Que la IA lo pueda editar</button> ·
+    <button class="enlace" data-accion="usar-sugerencia" data-campo="relacionados" data-valor="${esc(x.nombre)}">Que solo lo lea</button></p>`).join('')
+    + (s.documentacion || []).map((n) => `<p class="sugerencia"><strong>${esc(n)}</strong> parece la documentación de este sistema.
+    <button class="enlace" data-accion="usar-sugerencia" data-campo="editables" data-valor="${esc(n)}">Que la IA la pueda editar</button> ·
+    <button class="enlace" data-accion="usar-sugerencia" data-campo="relacionados" data-valor="${esc(n)}">Que solo la lea</button></p>`).join('');
   el.innerHTML = `<form id="form-proyecto" class="config" autocomplete="off">
-    <p class="nota">Ajustes de <strong>${esc(E.actual)}</strong> para los agentes. Un proyecto sin ajustes funciona igual (solo no compila el front ni corre pruebas). Las sugerencias salen de su <code>composer.json</code>, <code>package.json</code>, <code>phpunit.xml</code> y <code>.env</code>. Se guarda en <code>config/proyectos.json</code>, solo en tu equipo.</p>
+    <p class="nota">Opciones de <strong>${esc(E.actual)}</strong> para los agentes. Un proyecto sin opciones funciona igual (solo no compila el front ni corre pruebas). Las sugerencias salen de su <code>composer.json</code>, <code>package.json</code>, <code>phpunit.xml</code> y <code>.env</code>. Se guarda en <code>config/proyectos.json</code>, solo en tu equipo.</p>
     <section class="config-seccion"><h3>Entorno</h3><div class="config-campos">
       <label class="campo-config">Versión de PHP <select name="php">${opciones(o.php, c.php, `Automática: ${s.php || 'la que pide composer.json'}`)}</select>
         <span class="meta">Para <code>php -l</code>, artisan y las pruebas. Déjala en automática salvo que necesites otra.</span></label>
@@ -697,20 +714,37 @@ function renderAjustesProyecto(el) {
       <label class="campo-config">Comando de pruebas <input name="pruebas" value="${esc(c.pruebas)}" placeholder="Vacío = sin pruebas" spellcheck="false">
         <span class="meta texto-ambar">Solo si las pruebas usan una base de datos de pruebas: con tu base local podrían borrar datos.</span>
         ${sugerir('pruebas', s.pruebas, c.pruebas)}${info(s.pruebasInfo, c.pruebas)}</label>
+      <label class="campo-config">Tareas a la vez en este proyecto <select name="paralelo">${Array.from({ length: o.maxPorProyecto || 4 }, (_, i) => i + 1)
+        .map((n) => `<option value="${n}" ${n === (c.paralelo || 1) ? 'selected' : ''}>${n === 1 ? '1 (una tras otra)' : n}</option>`).join('')}</select>
+        <span class="meta">Con 2 o más, cada tarea trabaja en su propia copia aparte (se activa sola). La primera vez cada copia tarda unos minutos en prepararse y ocupa espacio en disco. En total, el panel hace hasta <strong>${esc(String(o.maxParalelo || 1))}</strong> a la vez (se cambia en Configuración).</span></label>
+      <label class="campo-config ancho"><span class="casilla"><input type="checkbox" name="copia" ${c.copia ? 'checked' : ''}> Trabajar en una copia aparte</span>
+        <span class="meta">La IA trabaja en <code>datos/copias/${esc(E.actual)}</code>, un <em>git worktree</em>: otra carpeta con el mismo repositorio. Tu carpeta queda libre para seguir trabajando y las ramas <code>ia/</code> aparecen igual en ella para "Probar en local". Lo que git ignora (<code>.env</code>, <code>vendor</code>, <code>node_modules</code>…) se toma de tu carpeta.</span></label>
     </div></section>
     <section class="config-seccion"><h3>Otros repos</h3>${conectados}<div class="config-campos">
-      <label class="campo-config">Repos relacionados (solo lectura) <select name="relacionados" multiple>${o.proyectos.map((p) => `<option ${c.relacionados.includes(p) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
-        <span class="meta">Los agentes pueden leerlos para entender cómo se conectan con este proyecto. Ctrl+clic para elegir varios.</span></label>
+      <label class="campo-config">Repos que puede editar <select name="editables" multiple>${o.proyectos.map((p) => `<option ${c.editables.includes(p) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <span class="meta">Por ejemplo, la documentación del sistema. La IA los edita solo cuando el issue o el ajuste lo necesita, en una copia aparte (<code>datos/copias-otros</code>) y en una rama <code>ia/</code> con el mismo nombre que la de la tarea. "Probar en local" abre esa rama en su carpeta y "Fusionar" la lleva a su rama como un solo commit sin el número del issue. Ctrl+clic para elegir varios.</span></label>
+      <label class="campo-config">Repos que solo puede leer <select name="relacionados" multiple>${o.proyectos.map((p) => `<option ${c.relacionados.includes(p) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <span class="meta">Para entender cómo se conectan con este proyecto, sin tocarlos. Ctrl+clic para elegir varios.</span></label>
       <label class="campo-config">API que genera los PDF <select name="api_repo">${opciones(o.proyectos, c.api.repo, 'Ninguno')}</select>
-        <span class="meta">Si este proyecto manda los documentos a otro repo que arma los PDF, la IA lo puede editar (sin commits) cuando el issue lo necesita.</span></label>
+        <span class="meta">Si este proyecto manda los documentos a otro repo que arma los PDF, la IA lo puede editar cuando el issue lo necesita, en su propia rama <code>ia/</code> (igual que los repos que puede editar).</span></label>
       <label class="campo-config">Copia local de ese API <select name="api_local">${opciones(o.proyectos, c.api.local, 'Ninguna')}</select>
         <span class="meta">Opcional: la copia con la que este proyecto prueba en tu equipo; recibe el mismo cambio.</span></label>
+    </div></section>
+    <section class="config-seccion"><h3>Motor de los agentes</h3><div class="config-campos">
+      <label class="campo-config">Motor <select name="motor">
+        <option value="" ${!c.motor ? 'selected' : ''}>El del panel (${o.motorPanel === 'opencode' ? 'OpenCode' : 'Claude Code'})</option>
+        <option value="claude" ${c.motor === 'claude' ? 'selected' : ''}>Claude Code</option>
+        <option value="opencode" ${c.motor === 'opencode' ? 'selected' : ''}>OpenCode (Ollama local, OpenRouter, OpenAI…)</option></select>
+        <span class="meta">Con OpenCode los agentes corren con el modelo que elijas, también uno local de Ollama. Mismos permisos que con Claude: solo editan la carpeta de la tarea y nunca hacen commits.</span></label>
+      <label class="campo-config">Modelo de OpenCode <input name="modelo" value="${esc(c.modelo)}" list="modelos-opencode" placeholder="Vacío = el de Configuración (OPENCODE_MODELO)" spellcheck="false">
+        <datalist id="modelos-opencode">${(o.modelosOpenCode || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
+        <span class="meta">Solo con OpenCode. <code>proveedor/modelo</code>; un modelo local necesita contexto amplio (en Ollama, <code>OLLAMA_CONTEXT_LENGTH</code> de 32768 o más).</span></label>
     </div></section>
     <section class="config-seccion"><h3>Instrucciones para los agentes</h3>
       <label class="campo-config ancho"><textarea name="instrucciones" rows="5" placeholder="Ej.: los textos de la interfaz van en español; las consultas siempre filtran por la empresa actual.">${esc(c.instrucciones)}</textarea>
         <span class="meta">Las reciben todos los agentes de este proyecto.</span></label>
     </section>
-    <div class="fila-botones"><button class="boton" data-accion="guardar-config-proyecto">Guardar ajustes</button></div>
+    <div class="fila-botones"><button class="boton" data-accion="guardar-config-proyecto">Guardar opciones</button></div>
   </form>`;
 }
 
@@ -728,9 +762,9 @@ function renderIssues(el) {
         <button class="boton secundario">Buscar</button>
       </form>
     </div>
-    ${d.remoto && d.remoto.tipo === 'gitlab' ? `<div id="filtros-issues" class="filtros-issues">${barraFiltros()}</div>` : ''}
-    <details class="tarjeta manual" ${d.remoto && d.remoto.tipo === 'gitlab' && E.estado && E.estado.gitlab ? '' : 'open'}>
-      <summary>Petición propia (sin issue de GitLab): el commit se marca como Feature o Fix</summary>
+    ${conIssues(d.remoto) ? `<div id="filtros-issues" class="filtros-issues">${barraFiltros()}</div>` : ''}
+    <details class="tarjeta manual" ${conIssues(d.remoto) && E.estado && E.estado[d.remoto.tipo] ? '' : 'open'}>
+      <summary>Petición propia (sin issue): el commit se marca como Feature o Fix</summary>
       <form id="form-manual" class="form-manual" data-zona="peticion">
         <input name="titulo" placeholder="Qué quieres, en una línea. Ej.: Agregar filtro por fecha en el listado de facturas" required>
         <textarea name="descripcion" rows="5" placeholder="Describe qué hay que hacer y cómo sabrás que quedó bien. Puedes pegar capturas con Ctrl+V o arrastrarlas aquí."></textarea>
@@ -752,21 +786,21 @@ function renderIssues(el) {
     <div id="pie-seleccion" class="pie-seleccion"></div>`;
   renderListaIssues();
   if (E.issues === null && !E.errorIssues) cargarIssues();
-  if (E.etiquetas === null && d.remoto && d.remoto.tipo === 'gitlab') cargarEtiquetas();
+  if (E.etiquetas === null && conIssues(d.remoto)) cargarEtiquetas();
 }
 
 function renderListaIssues() {
   const el = $('#issues-lista');
   if (!el) return;
   const d = E.detalle;
-  if (!(d.remoto && d.remoto.tipo === 'gitlab')) {
-    el.innerHTML = '<p class="nota">Este proyecto no tiene un remoto de GitLab. Usa una tarea manual.</p>';
-  } else if (E.estado && !E.estado.gitlab) {
+  if (!conIssues(d.remoto)) {
+    el.innerHTML = '<p class="nota">Este proyecto no tiene un remoto de GitLab ni de GitHub. Usa una petición propia.</p>';
+  } else if (d.remoto.tipo === 'gitlab' && E.estado && !E.estado.gitlab) {
     el.innerHTML = `<div class="tarjeta nota-caja"><strong>Falta el token de GitLab.</strong> Créalo en ${esc(d.remoto.host)} → Preferencias → Access Tokens (solo el permiso <code>read_api</code>), pégalo en <button class="enlace" data-accion="configuracion">Configuración</button>. Mientras tanto puedes usar tareas manuales.</div>`;
   } else if (E.errorIssues) {
     el.innerHTML = `<p class="error-caja">${esc(E.errorIssues)}</p>`;
   } else if (E.issues === null) {
-    el.innerHTML = '<p class="nota">Cargando issues de GitLab…</p>';
+    el.innerHTML = `<p class="nota">Cargando issues de ${fuente(d.remoto)}…</p>`;
   } else if (!issuesVisibles().length) {
     el.innerHTML = `<p class="nota">No hay issues abiertos que coincidan.</p>${piePaginacion()}`;
   } else {
@@ -792,14 +826,14 @@ function renderListaIssues() {
           ${i.descripcion ? `<details><summary>Ver descripción</summary><div class="md">${md(i.descripcion)}</div></details>` : '<div class="nota">Sin descripción: la IA tendrá poco con qué trabajar.</div>'}
           ${activa ? '' : nota}
         </div>
-        <a class="enlace-externo" href="${esc(i.url)}" target="_blank" rel="noopener" title="Abrir en GitLab">↗</a>
+        <a class="enlace-externo" href="${esc(i.url)}" target="_blank" rel="noopener" title="Abrir en ${fuente(d.remoto)}">↗</a>
       </div>`;
     }).join('') + piePaginacion();
   }
   renderPieSeleccion();
 }
 
-// "Ocultar los que ya tienen tarea" se aplica aquí: GitLab no sabe qué issues trabajó el panel.
+// "Ocultar los que ya tienen tarea" se aplica aquí: GitLab y GitHub no saben qué issues trabajó el panel.
 const issuesVisibles = () => (E.filtrosIssues.sinTarea ? E.issues.filter((i) => !i.tarea) : E.issues);
 
 function piePaginacion() {
@@ -824,7 +858,7 @@ function renderPieSeleccion() {
   if (!el) return;
   const n = E.seleccion.size;
   el.classList.toggle('visible', n > 0);
-  el.innerHTML = n ? `<span>${n} issue(s) seleccionado(s) · se crearán ramas desde <code>${esc(E.ramaBase)}</code></span>
+  el.innerHTML = n ? `<span>${n} issue(s) seleccionado(s) · se crearán ramas desde <code>${esc(E.ramaBase)}</code>${marcaRama(E.ramaBase)}</span>
     <span><button class="boton secundario" data-accion="limpiar-seleccion">Quitar selección</button>
     <button class="boton" data-accion="ejecutar">Ejecutar con IA</button></span>` : '';
 }
@@ -836,11 +870,23 @@ function progreso(t) {
     `<span class="seg ${t.etapas[id] || 'pendiente'}" title="${esc(nombre)}: ${esc(t.etapas[id] || 'pendiente')}"></span>`).join('')}</div>`;
 }
 
+// "#123" o el comienzo del título: para nombrar una tarea en un botón.
+function nombreCorto(id) {
+  const t = (E.tareas || []).find((x) => x.id === id);
+  if (!t) return 'tarea';
+  if (t.issue.iid) return `#${t.issue.iid}`;
+  return t.issue.titulo.length > 28 ? `${t.issue.titulo.slice(0, 27)}…` : t.issue.titulo;
+}
+
+// Con copia de trabajo la IA no usa tu carpeta: se puede probar y fusionar aunque esté trabajando en otra tarea,
+// salvo mientras ajusta en tu carpeta la rama que tienes abierta o hay una fusión en curso.
+const carpetaEnUso = (d) => Boolean(d && (d.carpetaOcupada || (d.ocupado && !(d.config && d.config.copia))));
+
 // Probar / Pedir ajuste / Fusionar: lo que haces con una rama terminada, a un clic desde la lista.
 function botonesRamaLista(t, chico = true) {
   const d = E.detalle;
   const c = chico ? ' chico' : '';
-  const ocupado = d && d.ocupado ? 'disabled title="La IA está trabajando en este proyecto"' : '';
+  const ocupado = carpetaEnUso(d) ? 'disabled title="La IA está usando tu carpeta de este proyecto"' : '';
   const b = [];
   if (t.estado === 'completada' && t.ramaCreada) {
     if (d && d.ramaActual === t.rama) {
@@ -848,30 +894,60 @@ function botonesRamaLista(t, chico = true) {
     } else {
       b.push(`<button class="boton${c}" data-accion="probar" data-rama="${esc(t.rama)}" ${ocupado}>Probar en local</button>`);
     }
+    b.push(`<button class="boton secundario${c}" data-accion="al-dia" data-id="${t.id}" data-base="${esc(t.ramaBase)}" title="La pone encima de lo nuevo de ${esc(t.ramaBase)} sin fusionarla, para probarla con el código actual">Poner al día</button>`);
     b.push(`<button class="boton secundario${c}" data-accion="ajustar" data-id="${t.id}" title="Dile qué está mal o qué falta; puedes pegar capturas">Pedir ajuste</button>`);
-    // Si la tarea solo cambió el API no hay nada que fusionar en el proyecto (el commit del API lo haces tú).
+    // También se fusiona si la tarea solo cambió otros repos (el API, la documentación…): cada uno va a su rama.
     const commitsProyecto = Array.isArray(t.commits) ? t.commits.length : t.commits;
-    if (commitsProyecto) b.push(`<button class="boton exito${c}" data-accion="fusionar" data-id="${t.id}" data-base="${esc(t.ramaBase)}" ${ocupado} title="Queda en ${esc(t.ramaBase)} como un solo commit con tu formato, listo para git push">Fusionar en ${esc(t.ramaBase)}</button>`);
+    const otros = Object.keys(apiDe(t));
+    if (commitsProyecto || otros.length) {
+      const destino = commitsProyecto ? `Fusionar en ${t.ramaBase}` : `Fusionar en ${otros.join(', ')}`;
+      b.push(`<button class="boton exito${c}" data-accion="fusionar" data-id="${t.id}" data-base="${esc(t.ramaBase)}" data-otros="${esc(otros.join(', '))}" ${ocupado} title="Queda en su rama como un solo commit con tu formato (en los otros repos, sin el número del issue), listo para git push">${esc(destino)}</button>`);
+    }
   }
-  if (t.estado === 'fusionada' && t.fusion && !t.fusion.subida) {
-    b.push(`<button class="boton secundario${c}" data-accion="copiar-push" data-base="${esc(t.fusion.base)}">Copiar "git push origin ${esc(t.fusion.base)}"</button>`);
+  if (t.estado === 'fusionada' && t.fusion && pendientesDeSubir(t.fusion).length) {
+    b.push(`<button class="boton secundario${c}" data-accion="copiar-push" data-comando="${esc(pendientesDeSubir(t.fusion).join('; '))}">Copiar git push</button>`);
     b.push(`<button class="boton fantasma${c}" data-accion="deshacer-fusion" data-id="${t.id}" ${ocupado}>Deshacer fusión</button>`);
   }
   return b;
+}
+
+// Repos (además del proyecto) que cambió la tarea: { nombre: cantidad de archivos }. En el detalle llega t.api completo.
+function apiDe(t) {
+  if (!t.api) return {};
+  if (!Array.isArray(t.api.repos)) return t.api;
+  return Object.fromEntries(t.api.repos.filter((x) => x.archivos.length).map((x) => [x.nombre, x.archivos.length]));
+}
+
+// git push que faltan después de fusionar: el del proyecto y el de cada otro repo que se fusionó.
+function pendientesDeSubir(f) {
+  return [
+    ...(f.corto && !f.subida ? [`git push origin ${f.base}`] : []),
+    ...(f.otros || []).filter((x) => !x.subida).map((x) => `git -C "${x.dir}" push origin ${x.base}`),
+  ];
 }
 
 function accionesTarea(t) {
   const b = [...botonesRamaLista(t), `<button class="boton secundario chico" data-accion="ver-tarea" data-id="${t.id}">Ver detalle</button>`];
   if (t.estado === 'esperando_aprobacion') b.unshift(`<button class="boton chico" data-accion="ver-tarea" data-id="${t.id}">Revisar plan</button>`);
   // Continuar retoma desde donde quedó; Repetir empieza de cero y vuelve a gastar todo.
-  if (RETOMABLES.includes(t.estado) && t.tieneProgreso) {
-    b.unshift(`<button class="boton chico" data-accion="continuar" data-id="${t.id}" title="Sigue desde donde quedó, sin repetir lo que ya está hecho">${t.estado === 'pausada' ? 'Continuar ahora' : 'Continuar'}</button>`);
+  if (RETOMABLES.includes(t.estado) && (t.tieneProgreso || t.pausaUsuario)) {
+    b.unshift(`<button class="boton chico" data-accion="continuar" data-id="${t.id}" title="Sigue desde donde quedó, sin repetir lo que ya está hecho">${t.estado === 'pausada' && !t.pausaUsuario ? 'Continuar ahora' : 'Continuar'}</button>`);
+  }
+  if (t.estado === 'en_cola' && E.tareas.filter((x) => x.estado === 'en_cola').length > 1) {
+    b.push(`<button class="boton secundario chico" data-accion="priorizar" data-id="${t.id}" title="La pasa al frente de la cola: arranca antes que las demás en espera">Primero</button>`);
+  }
+  if (['ejecutando', 'en_cola'].includes(t.estado)) {
+    b.push(`<button class="boton secundario chico" data-accion="pausar" data-id="${t.id}" title="Guarda lo hecho, deja el proyecto en tu rama y espera a que pulses Continuar">Pausar</button>`);
   }
   if (ACTIVAS.includes(t.estado)) b.push(`<button class="boton peligro chico" data-accion="cancelar" data-id="${t.id}">Cancelar</button>`);
   if (t.estado === 'interrumpida') b.push(`<button class="boton secundario chico" data-accion="restaurar" data-id="${t.id}">Restaurar mi rama</button>`);
   if (['fallida', 'cancelada', 'interrumpida'].includes(t.estado)) {
     b.push(`<button class="boton secundario chico" data-accion="reintentar" data-id="${t.id}" data-commits="${t.commits}" data-costo="${t.costoUsd}" title="Empieza de cero con una tarea nueva">Repetir</button>`);
   }
+  if (['completada', 'fallida', 'cancelada'].includes(t.estado) && !t.archivada) {
+    b.push(`<button class="boton fantasma chico" data-accion="archivar" data-id="${t.id}" title="Deja de salir en la lista. Si su rama ya está en tu rama base, se borra">Marcar como terminada</button>`);
+  }
+  if (t.archivada) b.push(`<button class="boton fantasma chico" data-accion="desarchivar" data-id="${t.id}">Volver a la lista</button>`);
   if (['fallida', 'cancelada', 'interrumpida', 'completada', 'fusionada'].includes(t.estado)) {
     b.push(`<button class="boton fantasma chico" data-accion="borrar-tarea" data-id="${t.id}" title="Borra el registro, no la rama">Borrar</button>`);
   }
@@ -879,38 +955,54 @@ function accionesTarea(t) {
 }
 
 function lineaFusion(f) {
-  return `<strong>Fusionada en <code>${esc(f.base)}</code></strong>: <code>${esc(f.corto)}</code> ${esc(f.asunto)} · ${f.subida
-    ? '<span class="texto-verde">subida ✓</span>'
-    : `falta subirla: <code>git push origin ${esc(f.base)}</code>`}`;
+  const subida = (x, comando) => (x.subida ? '<span class="texto-verde">subida ✓</span>' : `falta subirla: <code>${esc(comando)}</code>`);
+  return [
+    ...(f.corto ? [`<strong>Fusionada en <code>${esc(f.base)}</code></strong>: <code>${esc(f.corto)}</code> ${esc(f.asunto)} · ${subida(f, `git push origin ${f.base}`)}`] : []),
+    ...(f.otros || []).map((x) => `<strong>${esc(x.nombre)}: fusionada en <code>${esc(x.base)}</code></strong>: <code>${esc(x.corto)}</code> ${esc(x.asunto)} · ${subida(x, `git -C "${x.dir}" push origin ${x.base}`)}`),
+  ].join('<br>');
 }
 
-// Archivos que la tarea cambió en el API que genera los PDF (sin commit). En la lista llegan como { repo: cantidad }.
+// Archivos que la tarea cambió en otros repos. En la lista llegan como { repo: cantidad }.
 function lineaApi(a) {
   const partes = Object.entries(a).map(([nombre, n]) => `${esc(nombre)} (${n})`);
-  return partes.length ? `Cambios sin commit en el API: ${partes.join(', ')}` : '';
+  return partes.length ? `También cambió otros repos: ${partes.join(', ')}` : '';
 }
 
+const PAPEL_REPO = { api: 'API de los PDF', copia: 'copia del API para probar en local', editable: 'otro repo', modulo: 'módulo que se instala aparte' };
+
 function renderApi(t) {
-  const repos = t.api ? [t.api.repo, t.api.local].filter((x) => x && x.archivos.length) : [];
+  const repos = t.api && Array.isArray(t.api.repos) && t.estado !== 'fusionada' ? t.api.repos.filter((x) => x.archivos.length) : [];
   if (!repos.length) return '';
-  const papel = (x) => (x === t.api.local ? 'copia para probar en local' : 'el que se sube: el commit lo haces tú');
+  const papel = (x) => PAPEL_REPO[x.papel] || 'otro repo';
+  // Sin rama: cambios sin commit que dejó una versión anterior del panel en la carpeta del repo.
+  const donde = (x) => (x.rama ? `rama <code>${esc(x.rama)}</code> desde <code>${esc(x.base)}</code>` : 'sin commit en su carpeta');
   return `<div class="nota-caja api-caja">
-    <div><strong>Cambios en el API que genera los PDF</strong> (sin commit)</div>
-    ${repos.map((x) => `<div class="meta">${esc(x.nombre)} (${papel(x)}): ${x.archivos.map((a) => `<code>${esc(a.ruta)}</code>`).join(' ')}</div>`).join('')}
-    <div class="fila-botones"><button class="boton fantasma chico" data-accion="quitar-api" data-id="${t.id}" title="Deja esos archivos como estaban antes de la tarea">Quitar estos cambios del API</button></div>
+    <div><strong>Cambios en otros repos</strong>: "Probar en local" abre su rama y "Fusionar" la lleva a su rama como un solo commit sin el número del issue.</div>
+    ${repos.map((x) => `<div class="meta">${esc(x.nombre)} (${papel(x)}; ${donde(x)}): ${x.archivos.map((a) => `<code>${esc(a.ruta)}</code>`).join(' ')}</div>`).join('')}
+    <div class="fila-botones"><button class="boton fantasma chico" data-accion="quitar-api" data-id="${t.id}" title="Borra la rama de la tarea en esos repos (tu rama no se tocó)">Quitar estos cambios</button></div>
   </div>`;
 }
+
+// Ya fusionada o marcada como terminada: no se muestra con las pendientes.
+const tareaTerminada = (t) => t.estado === 'fusionada' || Boolean(t.archivada);
 
 function renderTareas(el) {
   if (!E.tareas.length) {
     el.innerHTML = '<div class="vacio chico"><p>Todavía no hay tareas en este proyecto. Elige issues en la pestaña Issues o crea una tarea manual.</p></div>';
     return;
   }
-  el.innerHTML = E.tareas.map((t) => `
+  const pendientes = E.tareas.filter((t) => !tareaTerminada(t));
+  const terminadas = E.tareas.filter(tareaTerminada);
+  el.innerHTML = (pendientes.length ? pendientes.map(tarjetaTarea).join('') : '<div class="vacio chico"><p>No hay tareas pendientes.</p></div>')
+    + (terminadas.length ? `<details class="terminadas" ${E.verTerminadas ? 'open' : ''}><summary>Terminadas (${terminadas.length}): ya están en tu rama o las marcaste como terminadas</summary>${terminadas.map(tarjetaTarea).join('')}</details>` : '');
+}
+
+function tarjetaTarea(t) {
+  return `
     <article class="tarjeta tarea">
       <div class="fila">
         <div class="tarea-titulo">
-          <strong>${t.issue.iid ? `#${t.issue.iid} ` : ''}${esc(t.issue.titulo)}</strong> ${badgeEstado(t.estado)}
+          <strong>${t.issue.iid ? `#${t.issue.iid} ` : ''}${esc(t.issue.titulo)}</strong> ${badgeEstado(t.estado, t.pausaUsuario, t.actualizarContexto)}
           ${t.avisos ? `<span class="badge ambar" title="Hay avisos">${t.avisos} aviso(s)</span>` : ''}
         </div>
         <div class="acciones">${accionesTarea(t)}</div>
@@ -919,17 +1011,30 @@ function renderTareas(el) {
       <div class="meta">
         ${t.estado === 'pausada' && t.reanudarDesde ? `<strong>Se reanuda sola a las ${esc(horaCorta(t.reanudarDesde))}</strong> · ` : ''}
         ${t.etapaActual && ACTIVAS.includes(t.estado) && t.estado !== 'pausada' ? `Etapa: <strong>${esc(nombreEtapa(t.etapaActual))}</strong> · ` : ''}
-        Rama <code>${esc(t.rama)}</code> desde <code>${esc(t.ramaBase)}</code> · ${t.commits} commit(s) · ${t.segundosTrabajo ? `${duracion(t.segundosTrabajo)} de trabajo · ` : ''}costo estimado ${dinero(t.costoUsd)} · creada ${hace(t.creada)}
+        Rama <code>${esc(t.rama)}</code> desde <code>${esc(t.ramaBase)}</code>${marcaRama(t.ramaBase)} · ${t.commits} commit(s) · ${t.segundosTrabajo ? `${duracion(t.segundosTrabajo)} de trabajo · ` : ''}costo estimado ${dinero(t.costoUsd)} · creada ${hace(t.creada)}
         ${t.rondasComentarios ? ` · ${t.rondasComentarios} ajuste(s)` : ''}
         ${t.comentariosPendientes ? ` · <strong>${t.comentariosPendientes} comentario(s) sin enviar</strong>` : ''}
       </div>
       ${t.fusion ? `<div class="meta">${lineaFusion(t.fusion)}</div>` : ''}
-      ${t.api ? `<div class="meta">${lineaApi(t.api)}</div>` : ''}
+      ${t.api && t.estado !== 'fusionada' ? `<div class="meta">${lineaApi(t.api)}</div>` : ''}
+      ${t.migrada ? `<div class="meta">Viene de ${esc(t.migrada.desde)}${t.migrada.issueAnterior ? ` (issue #${esc(t.migrada.issueAnterior)})` : ''}.</div>`
+    : t.antecedentes ? `<div class="meta">Continúa el trabajo de ${t.antecedentes} tarea(s) anterior(es) de este issue.</div>` : ''}
       ${t.error && !['completada', 'fusionada'].includes(t.estado) ? `<div class="${t.estado === 'pausada' ? 'aviso-caja' : 'error-caja'}">${esc(t.error)}</div>` : ''}
-    </article>`).join('');
+    </article>`;
 }
 
 // ---------- Pestaña Ramas IA ----------
+
+async function cargarRamasFusionadas() {
+  const nombre = E.actual;
+  E.ramasFusionadas = [];
+  try {
+    const lista = await api('GET', `/api/proyectos/${encodeURIComponent(nombre)}/ramas-fusionadas`);
+    if (E.actual !== nombre) return;
+    E.ramasFusionadas = lista;
+  } catch { /* sin datos: no se muestra el botón */ }
+  if (E.pestana === 'ramas') renderContenido();
+}
 
 function renderRamas(el) {
   const d = E.detalle;
@@ -937,7 +1042,11 @@ function renderRamas(el) {
     el.innerHTML = '<div class="vacio chico"><p>No hay ramas <code>ia/</code> en este proyecto. Aparecerán aquí cuando la IA termine una tarea.</p></div>';
     return;
   }
-  el.innerHTML = `<p class="nota">"Probar" cambia la carpeta del proyecto a esa rama, así la ves en ${esc(d.url)} como siempre. Luego usa "Volver" para regresar a tu rama.</p>` +
+  if (E.ramasFusionadas == null) cargarRamasFusionadas();
+  const fusionadas = E.ramasFusionadas || [];
+  el.innerHTML = (fusionadas.length ? `<div class="nota-caja fila-limpiar"><span><strong>${fusionadas.length} rama(s)</strong> ya están enteras en tu rama base: se pueden borrar sin perder nada.</span>
+      <button class="boton secundario chico" data-accion="limpiar-ramas" data-n="${fusionadas.length}" ${d.ocupado ? 'disabled title="La IA está trabajando en este proyecto"' : ''}>Borrarlas</button></div>` : '')
+    + `<p class="nota">"Probar" cambia la carpeta del proyecto a esa rama, así la ves en ${esc(d.url)} como siempre. Luego usa "Volver" para regresar a tu rama.</p>` +
     d.ramasIa.map((r) => {
       const t = r.tarea;
       const botones = [];
@@ -945,12 +1054,13 @@ function renderRamas(el) {
         if (d.ramaAntesDeProbar) botones.push(`<button class="boton chico" data-accion="volver">Volver a ${esc(d.ramaAntesDeProbar)}</button>`);
         botones.push(`<a class="boton secundario chico" href="${esc(d.url)}" target="_blank" rel="noopener">Abrir sitio ↗</a>`);
       } else {
-        botones.push(`<button class="boton chico" data-accion="probar" data-rama="${esc(r.rama)}" ${d.ocupado ? 'disabled title="La IA está trabajando en este proyecto"' : ''}>Probar en local</button>`);
+        const enUso = carpetaEnUso(d) || Boolean(t && (d.tareasActivas || [d.tareaActiva]).includes(t.id));
+        botones.push(`<button class="boton chico" data-accion="probar" data-rama="${esc(r.rama)}" ${enUso ? 'disabled title="La IA está trabajando en este proyecto"' : ''}>Probar en local</button>`);
       }
       botones.push(`<button class="boton secundario chico" data-accion="diff" data-rama="${esc(r.rama)}" data-base="${esc(r.base || '')}">Ver cambios</button>`);
       if (t && t.estado === 'completada') {
         botones.push(`<button class="boton secundario chico" data-accion="ajustar" data-id="${t.id}">Pedir ajuste</button>`);
-        botones.push(`<button class="boton exito chico" data-accion="fusionar" data-id="${t.id}" data-base="${esc(r.base || '')}" ${d.ocupado ? 'disabled' : ''}>Fusionar en ${esc(r.base || 'tu rama')}</button>`);
+        botones.push(`<button class="boton exito chico" data-accion="fusionar" data-id="${t.id}" data-base="${esc(r.base || '')}" ${carpetaEnUso(d) ? 'disabled' : ''}>Fusionar en ${esc(r.base || 'tu rama')}</button>`);
       }
       if (t) {
         botones.push(`<button class="boton secundario chico" data-accion="ver-tarea" data-id="${t.id}" title="Guía de prueba, entrega y ajustes">Detalle</button>`);
@@ -970,23 +1080,41 @@ function renderRamas(el) {
     }).join('');
 }
 
-// ---------- Pestaña Lecciones ----------
+// ---------- Pestaña Conocimiento (guías del negocio y de diseño, y lecciones) ----------
 
 async function cargarLecciones() {
   const nombre = E.actual;
   try {
-    const [lista, guia] = await Promise.all([
+    const [lista, guia, manual] = await Promise.all([
       api('GET', `/api/proyectos/${encodeURIComponent(nombre)}/lecciones`),
       api('GET', `/api/proyectos/${encodeURIComponent(nombre)}/diseno`).catch(() => null),
+      api('GET', `/api/proyectos/${encodeURIComponent(nombre)}/documentacion`).catch(() => null),
     ]);
     if (nombre !== E.actual) return;
     E.lecciones = lista;
     E.diseno = guia;
+    E.documentacion = manual;
   } catch (e) {
     aviso(e.message, 'error');
     E.lecciones = [];
   }
   if (E.pestana === 'lecciones') renderContenido();
+}
+
+// Manual del sistema que usan los agentes: no hay nada que generar, sale del repo de documentación que pusiste
+// en las Opciones del proyecto (y se actualiza solo cuando cambias el manual).
+function tarjetaDocumentacion() {
+  const d = E.documentacion;
+  if (d === undefined) return '';
+  if (!d) {
+    return `<div class="tarjeta guia-diseno"><strong>Documentación del sistema</strong>
+      <p class="nota">No encontré el manual de ${esc(E.actual)}. Si tienes uno (por ejemplo, un repo <code>docu-…</code> con una carpeta por módulo), agrégalo en <strong>Opciones</strong> como repo que la IA puede leer o editar: los agentes leerán las páginas del módulo que toca cada issue para entender cómo funciona y no romperlo.</p></div>`;
+  }
+  return `<details class="tarjeta guia-diseno">
+    <summary><strong>Documentación del sistema</strong> <span class="meta">· <code>${esc(d.nombre)}</code> · ${d.modulos.length} módulos, ${d.total} páginas · la usan los agentes en cada tarea</span></summary>
+    <p class="nota">El agente que analiza recibe el índice de este manual y lee las páginas del módulo que toca el issue; esas páginas pasan a todos los agentes de la tarea (implementar, revisar, ajustes). Si actualizas el manual, la próxima tarea ya lo usa.</p>
+    <div class="meta">${d.modulos.map((m) => `${esc(m.etiqueta)} (${m.paginas})`).join(' · ')}</div>
+  </details>`;
 }
 
 // Guía de diseño del proyecto: la escribe un agente con rol de diseñador y la reciben los agentes que
@@ -1031,12 +1159,16 @@ function renderLecciones(el) {
     return;
   }
   const por = (estado) => E.lecciones.filter((l) => l.estado === estado);
-  const propuestas = por('propuesta');
-  const activas = por('activa');
+  // Por revisar: las que esperan tu aprobación y las que la IA aprendió y ya usa.
+  const propuestas = E.lecciones.filter((l) => l.estado === 'propuesta' || (l.estado === 'activa' && l.revisar));
+  const activas = E.lecciones.filter((l) => l.estado === 'activa' && !l.revisar);
   const descartadas = por('descartada');
   el.innerHTML = `
+    ${tarjetaDocumentacion()}
     ${tarjetaDiseno()}
-    <p class="nota">Reglas que reciben <strong>todos los agentes</strong> de ${esc(E.actual)} en cada tarea. Salen de los errores de tareas anteriores (revisiones, pruebas que fallaron, cambios que pediste) y tú decides cuáles se quedan. Se guardan en el panel, no en tu repositorio.</p>
+    <h3 class="subtitulo">Lecciones</h3>
+    <p class="nota">Reglas de ${esc(E.actual)}: las <strong>generales</strong> las reciben todos los agentes en cada tarea; las de un tema, solo las tareas cuyo análisis toca ese tema. Salen de los errores de tareas anteriores (revisiones, pruebas que fallaron, criterios mal planteados, cambios que pediste al probar) y tú decides cuáles se quedan. Se guardan en el panel, no en tu repositorio.</p>
+    ${E.estado && E.estado.lecciones === false ? '<div class="aviso-caja">"Aprender de los errores" está apagado: las tareas no proponen lecciones nuevas (las activas se siguen usando). Actívalo en <button class="enlace" data-accion="configuracion">Configuración</button>.</div>' : ''}
     ${propuestas.length ? `<h3 class="subtitulo">Por revisar (${propuestas.length})</h3>${propuestas.map((l) => tarjetaLeccion(l)).join('')}` : ''}
     <h3 class="subtitulo">Activas (${activas.length})</h3>
     ${activas.length ? activas.map((l) => tarjetaLeccion(l)).join('') : '<p class="nota">Todavía no hay lecciones activas. Aparecerán propuestas cuando una tarea tenga errores que valga la pena no repetir.</p>'}
@@ -1122,6 +1254,16 @@ function renderInterpretacion(t) {
       ${p.enfoque.reutiliza.length ? `<div class="meta">Reutiliza o modifica: ${p.enfoque.reutiliza.map(esc).join(' · ')}</div>` : ''}
       ${p.enfoque.nuevos.length ? `<ul class="nuevos">${p.enfoque.nuevos.map((n) => `<li><strong>Nuevo:</strong> ${esc(n.que)} <span class="meta">— porque ${esc(n.por_que)}</span></li>`).join('')}</ul>` : ''}</div>`);
   }
+  if (p.negocio) {
+    const n = p.negocio;
+    partes.push(`<div class="interp-bloque"><h4>Para el negocio</h4><p>${esc(n.objetivo)}</p>
+      <div class="meta">Afecta a: ${esc(n.afecta)}</div>
+      ${(n.reglas || []).length ? `<div class="meta">Reglas que respeta:</div><ul>${n.reglas.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+      ${String(n.recomendacion || '').trim() ? `<div class="aviso-caja">💡 ${esc(n.recomendacion)}</div>` : ''}</div>`);
+  }
+  if ((t.documentacion || []).length) {
+    partes.push(`<div class="interp-bloque"><h4>Lo que leyó del manual</h4><ul>${t.documentacion.map((d) => `<li><code>${esc(d.ruta)}</code> <span class="meta">— ${esc(d.por_que)}</span></li>`).join('')}</ul></div>`);
+  }
   if ((p.archivosNuevos || []).length) {
     partes.push(`<div class="interp-bloque"><h4>Archivos nuevos que se crearán (${p.archivosNuevos.length})</h4>
       <div class="archivos-nuevos">${p.archivosNuevos.map((a) => `<code class="${esc(a.tipo)}" title="${esc(a.tipo)}">${esc(a.ruta)}</code>`).join(' ')}</div></div>`);
@@ -1155,8 +1297,15 @@ function itemAjuste(t, c) {
     <div class="fila"><div><span class="badge gris">Ajuste</span> <span class="badge ${color}">${esc(texto)}</span> ${esc(c.texto)}</div>
       ${c.estado === 'pendiente' && !ACTIVAS.includes(t.estado) ? `<button class="boton fantasma chico" data-accion="quitar-comentario" data-id="${t.id}" data-cid="${esc(c.id)}">Quitar</button>` : ''}</div>
     ${capturas ? `<div class="miniaturas">${capturas}</div>` : ''}
-    ${c.respuesta ? `<div class="respuesta"><strong>IA${c.ronda ? ` · ajuste ${c.ronda}` : ''}:</strong> ${esc(c.respuesta)}</div>` : ''}
+    ${c.respuesta ? `<div class="respuesta md"><div class="quien">IA${c.ronda ? ` · ajuste ${c.ronda}` : ''}</div>${md(c.respuesta)}</div>` : ''}
+    ${(c.cambios || []).length ? `<details class="detalle-tecnico"><summary>Qué cambió en el código (${c.cambios.length})</summary>
+      <div class="md">${md(c.cambios.map((x) => `- ${String(x).replace(/\s*\n\s*/g, ' ')}`).join('\n'))}</div></details>` : ''}
   </li>`;
+}
+
+// Lo que el usuario va a ver distinto después de un ajuste, en palabras sencillas.
+function itemResumenAjuste(ronda, r) {
+  return `<li class="resumen-ajuste"><div class="quien">Resumen del ajuste ${esc(ronda)}</div><div class="md">${md(r.texto)}</div></li>`;
 }
 
 function itemPregunta(t, p) {
@@ -1176,6 +1325,8 @@ function hiloComentarios(t) {
   const items = [
     ...(t.preguntas || []).map((p) => ({ fecha: p.fecha, html: itemPregunta(t, p) })),
     ...t.comentarios.map((c) => ({ fecha: c.fecha, html: itemAjuste(t, c) })),
+    // El resumen tiene la hora en que terminó el ajuste: queda debajo de sus pedidos.
+    ...Object.entries(t.resumenesAjuste || {}).map(([ronda, r]) => ({ fecha: r.fecha, html: itemResumenAjuste(ronda, r) })),
   ].sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   return items.length ? `<ul class="hilo">${items.map((i) => i.html).join('')}</ul>` : '';
 }
@@ -1212,11 +1363,18 @@ function renderAjuste(t, puedeAjustar = true) {
   </div>`;
 }
 
+// Resumen del ajuste más reciente, si lo hay (para verlo apenas abres la tarea).
+function ultimoResumen(t) {
+  const r = (t.resumenesAjuste || {})[t.rondasComentarios];
+  return r ? r.texto : '';
+}
+
 function renderListaParaProbar(t) {
   const d = E.detalle;
   const probando = d && d.ramaActual === t.rama;
   return `<div class="lista-caja">
     <div><strong>Lista para probar</strong> en la rama <code>${esc(t.rama)}</code>${probando ? ` · el proyecto ya está en esta rama: ábrelo en <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.url.replace('http://', ''))}</a>` : ''}.</div>
+    ${ultimoResumen(t) ? `<div class="resumen-ultimo"><div class="quien">Qué hizo en el último ajuste</div><div class="md">${md(ultimoResumen(t))}</div></div>` : ''}
     <div class="meta">Si está bien, <strong>Fusionar</strong> la deja en <code>${esc(t.ramaBase)}</code> como un solo commit «${esc(t.asuntoCommit || '')}», lista para <code>git push</code>. Si algo falla, pide un ajuste abajo.</div>
     <div class="fila-botones">${botonesRamaLista(t, false).filter((b) => !b.includes('data-accion="ajustar"')).join('')}</div>
   </div>`;
@@ -1224,9 +1382,13 @@ function renderListaParaProbar(t) {
 
 function renderFusion(t) {
   const f = t.fusion;
+  const union = f.union ? `<div class="aviso-caja"><strong>La IA unió cambios al fusionar:</strong> ${esc(f.union.resumen || '')}
+      <ul>${f.union.archivos.map((a) => `<li><code>${esc(a.ruta)}</code> — ${esc(a.como)}</li>`).join('')}</ul>
+      ${(f.union.dudas || []).length ? `<div>Revisa al probar:</div><ul>${f.union.dudas.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</div>` : '';
   return `<div class="fusion-caja">
     <div>${lineaFusion(f)}</div>
-    ${f.subida ? '' : `<p class="meta">Súbela cuando quieras desde VS Code o con <code>git push origin ${esc(f.base)}</code>. Mientras no la subas, puedes deshacer la fusión y seguir ajustándola.</p>`}
+    ${union}
+    ${pendientesDeSubir(f).length ? `<p class="meta">Súbela cuando quieras desde VS Code o con <code>${esc(pendientesDeSubir(f).join('; '))}</code>. Mientras no la subas, puedes deshacer la fusión y seguir ajustándola.</p>` : ''}
     <div class="fila-botones">${botonesRamaLista(t, false).join('')}</div>
   </div>`;
 }
@@ -1244,11 +1406,17 @@ function tarjetaLeccion(l, conOrigen = true) {
       </div>
     </article>`;
   }
+  const etiqueta = l.estado !== 'activa' ? '<span class="badge gris">Descartada</span>'
+    : l.revisar ? '<span class="badge ambar" title="La IA la aprendió y ya la usa; revísala cuando quieras">Aprendida sola</span>'
+      : '<span class="badge verde">Activa</span>';
+  const refuerzos = l.refuerzos ? ` · <span title="El mismo error volvió a pasar y la regla se reforzó">reforzada ${l.refuerzos} ${l.refuerzos === 1 ? 'vez' : 'veces'}</span>` : '';
+  const tema = `<span class="badge gris" title="${l.tema && l.tema !== 'General' ? 'La reciben solo las tareas que tocan este tema' : 'La reciben todas las tareas'}">${esc(l.tema || 'General')}</span>`;
   return `<article class="tarjeta leccion ${l.estado}">
-    <div class="fila"><div>${l.estado === 'activa' ? '<span class="badge verde">Activa</span>' : '<span class="badge gris">Descartada</span>'} ${esc(l.regla)}
-      <div class="meta">${esc(l.motivo)}${origen}</div></div>
+    <div class="fila"><div>${etiqueta} ${tema} ${esc(l.regla)}
+      <div class="meta">${esc(l.motivo)}${origen}${refuerzos}</div></div>
       <div class="acciones">${l.estado === 'activa'
-    ? `<button class="boton fantasma chico" data-accion="leccion-estado" data-estado="descartada" data-id="${esc(l.id)}">Desactivar</button>`
+    ? `${l.revisar ? `<button class="boton secundario chico" data-accion="leccion-estado" data-estado="activa" data-id="${esc(l.id)}" title="Queda activa y deja de salir como por revisar">Está bien</button>` : ''}
+       <button class="boton fantasma chico" data-accion="leccion-estado" data-estado="descartada" data-id="${esc(l.id)}">Desactivar</button>`
     : `<button class="boton secundario chico" data-accion="leccion-estado" data-estado="activa" data-id="${esc(l.id)}">Activar</button>
        <button class="boton fantasma chico" data-accion="leccion-eliminar" data-id="${esc(l.id)}">Eliminar</button>`}</div>
     </div>
@@ -1262,12 +1430,18 @@ function renderCuerpoTarea(t) {
   partes.push(`<div class="etapas">${visibles.map(([id, nombre]) =>
     `<span class="etapa ${(t.etapas[id] || {}).estado || 'pendiente'}">${esc(nombre)}</span>`).join('')}</div>`);
   if (t.error && !['completada', 'fusionada'].includes(t.estado)) partes.push(`<div class="error-caja">${esc(t.error)}</div>`);
+  if ((t.antecedentes || []).length) {
+    const donde = (a) => (a.repo ? `en ${esc(a.repo)}${a.rama ? `, rama <code>${esc(a.rama)}</code>` : ''}${a.commit ? ` (<code>${esc(a.commit)}</code>)` : ''}`
+      : a.commit ? `en <code>${esc(a.base)}</code> (<code>${esc(a.commit)}</code>)` : esc(a.estado));
+    partes.push(`<div class="nota-caja"><strong>${t.migrada ? `Se trabajó antes en ${esc(t.migrada.desde)}.` : 'Este issue ya se trabajó antes.'}</strong> La IA parte de eso:
+      <ul>${t.antecedentes.map((a) => `<li>Tarea del ${esc(String(a.fecha).slice(0, 10))}: ${donde(a)}${a.resumen ? ` · ${esc(a.resumen)}` : ''}</li>`).join('')}</ul></div>`);
+  }
   // Antes de que exista la rama de la IA se puede elegir otra rama de partida (por ejemplo, una rama tuya
   // donde está el código que hay que ajustar).
   const ramasLocales = (E.detalle && E.detalle.ramas) || [];
-  if (!t.ramaCreada && !ACTIVAS.includes(t.estado) && ramasLocales.length > 1) {
-    partes.push(`<div class="nota-caja rama-base-caja">
-      <span>Esta tarea parte de <code>${esc(t.ramaBase)}</code>. Si el código que hay que ajustar está en otra rama, elígela y se vuelve a analizar desde ahí:</span>
+  if (!t.ramaCreada && (!ACTIVAS.includes(t.estado) || t.estado === 'en_cola') && ramasLocales.length > 1) {
+    partes.push(`<div class="${esPrincipal(t.ramaBase) ? 'nota-caja' : 'aviso-caja'} rama-base-caja">
+      <span>Esta tarea parte de <code>${esc(t.ramaBase)}</code>${marcaRama(t.ramaBase)}. Si debe partir de otra rama, elígela y se vuelve a analizar desde ahí:</span>
       <select id="nueva-rama-base">${ramasLocales.map((r) => `<option ${r === t.ramaBase ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
       <button class="boton chico" data-accion="cambiar-rama-base" data-id="${t.id}">Cambiar y analizar de nuevo</button>
     </div>`);
@@ -1293,13 +1467,16 @@ function renderCuerpoTarea(t) {
   }
 
   const tieneProgreso = Boolean(t.investigacion || t.plan || t.commits.length);
-  if (RETOMABLES.includes(t.estado) && tieneProgreso) {
+  if (RETOMABLES.includes(t.estado) && (tieneProgreso || t.pausaUsuario)) {
     const hechos = t.pasos.filter((p) => p && p.estado === 'ok').length;
     partes.push(`<div class="continuar-caja">
-      <div><strong>${t.estado === 'pausada' ? 'La tarea está en pausa.' : 'Esta tarea se puede continuar.'}</strong>
+      ${t.actualizarContexto ? `<div><strong>En pausa para actualizar el contexto.</strong>
+        Viene de ${esc(t.migrada ? t.migrada.desde : 'otro proyecto')}${t.migrada && t.migrada.issueAnterior ? ` (issue #${esc(t.migrada.issueAnterior)})` : ''}. Al continuar, la IA vuelve a analizar el pedido en ${esc(t.proyecto)}, toma lo que se hizo allá (con tus ajustes) como referencia y lo implementa aquí en la rama <code>${esc(t.rama)}</code>.</div>`
+    : `<div><strong>${t.pausaUsuario ? 'La pausaste.' : t.estado === 'pausada' ? 'La tarea está en pausa.' : 'Esta tarea se puede continuar.'}</strong>
+        ${t.pausaUsuario ? (t.pausaEnCola ? 'La pausaste antes de que empezara: las demás tareas de la cola siguen sin esperarla.' : 'Mientras tanto puedes probar otra rama de este proyecto: ninguna otra tarea arranca aquí hasta que la continúes o la canceles.') : ''}
         Sigue desde donde quedó y no repite lo hecho${t.plan ? ` (${hechos} de ${t.plan.pasos.length} paso(s) del plan ya implementados${t.commits.length ? `, ${t.commits.length} commit(s)` : ''})` : ''}.
-        "Repetir" en cambio empieza de cero y vuelve a gastar todo.</div>
-      <button class="boton" data-accion="continuar" data-id="${t.id}">${t.estado === 'pausada' ? 'Continuar ahora' : 'Continuar'}</button>
+        "Repetir" en cambio empieza de cero y vuelve a gastar todo.</div>`}
+      <button class="boton" data-accion="continuar" data-id="${t.id}">${t.estado === 'pausada' && !t.pausaUsuario ? 'Continuar ahora' : 'Continuar'}</button>
     </div>`);
   }
 
@@ -1310,7 +1487,7 @@ function renderCuerpoTarea(t) {
   else if (t.comentarios.length || (t.preguntas || []).length) partes.push(seccion('Conversación sobre la rama', hiloComentarios(t), true));
 
   if (t.lecciones && t.lecciones.length) {
-    const hayPropuestas = t.lecciones.some((l) => l.estado === 'propuesta');
+    const hayPropuestas = t.lecciones.some((l) => l.estado === 'propuesta' || l.revisar);
     partes.push(seccion(`Lecciones de esta tarea (${t.lecciones.length})`,
       `<p class="nota">Reglas que salen de los errores de esta tarea. Las que aceptes las recibirán todos los agentes de ${esc(t.proyecto)}.</p>
       ${t.lecciones.map((l) => tarjetaLeccion(l, false)).join('')}`, hayPropuestas));
@@ -1319,14 +1496,14 @@ function renderCuerpoTarea(t) {
   if (t.estado === 'completada' || t.guia || t.antesDeProbar.length) {
     const antes = t.antesDeProbar.length
       ? `<div class="nota-caja"><strong>Antes de probar:</strong><ul>${t.antesDeProbar.map((a) => `<li>${md(a).replace(/^<p>|<\/p>$/g, '')}</li>`).join('')}</ul></div>` : '';
-    const copiar = t.guia ? '<div class="derecha"><button class="boton secundario chico" data-accion="copiar" data-copia="guia" title="Para pegarla en el issue de GitLab">Copiar guía</button></div>' : '';
+    const copiar = t.guia ? '<div class="derecha"><button class="boton secundario chico" data-accion="copiar" data-copia="guia" title="Para pegarla en el issue">Copiar guía</button></div>' : '';
     partes.push(seccion('Guía de prueba', `${antes}${t.guia ? `<div class="md">${md(t.guia)}</div>` : '<p class="nota">Sin guía.</p>'}${copiar}`, false));
   }
 
   if (t.entrega) {
-    partes.push(seccion('Texto para un Merge Request (opcional)', `
-      <p class="nota">Si en vez de fusionar aquí prefieres un Merge Request, sube la rama con <code>git push -u origin ${esc(t.rama)}</code>
-        y crea el MR en GitLab con este texto.</p>
+    partes.push(seccion('Texto para un Merge Request o Pull Request (opcional)', `
+      <p class="nota">Si en vez de fusionar aquí prefieres un Merge Request (GitLab) o un Pull Request (GitHub), sube la rama con
+        <code>git push -u origin ${esc(t.rama)}</code> y créalo con este texto.</p>
       <div class="fila titulo-copia"><strong>Título</strong><button class="boton secundario chico" data-accion="copiar" data-copia="titulo">Copiar</button></div>
       <pre class="salida">${esc(t.entrega.titulo)}</pre>
       <div class="fila titulo-copia"><strong>Descripción</strong><button class="boton secundario chico" data-accion="copiar" data-copia="descripcion">Copiar</button></div>
@@ -1349,14 +1526,17 @@ function renderCuerpoTarea(t) {
   }
 
   const issue = t.issue;
-  // Las imágenes del issue se ven desde la copia que descargó el panel (GitLab pide sesión para verlas).
+  // Las imágenes del issue se ven desde la copia que descargó el panel (GitLab y GitHub piden sesión para verlas
+  // en los repositorios privados). En GitLab el texto puede traerlas con la dirección completa: se compara la ruta.
   const imagenIssue = (url) => {
-    const m = String(url).replace(/&amp;/g, '&').match(/\/uploads\/([0-9a-f]{32})\/([^\s)]+)/);
-    const img = m && (t.imagenesIssue || []).find((x) => x.url === `/uploads/${m[1]}/${m[2]}`);
+    const limpia = String(url).replace(/&amp;/g, '&');
+    const m = limpia.match(/\/uploads\/([0-9a-f]{32})\/([^\s)]+)/);
+    const clave = m ? `/uploads/${m[1]}/${m[2]}` : limpia;
+    const img = (t.imagenesIssue || []).find((x) => x.url === clave);
     return img ? urlAdjunto(t, img.archivo) : null;
   };
   const nImagenes = (t.imagenesIssue || []).length;
-  partes.push(seccion(`Issue${nImagenes ? ` (${nImagenes} imagen${nImagenes === 1 ? '' : 'es'}: la IA las ve)` : ''}`, `${issue.url ? `<p><a href="${esc(issue.url)}" target="_blank" rel="noopener">Abrir en GitLab ↗</a></p>` : ''}
+  partes.push(seccion(`Issue${nImagenes ? ` (${nImagenes} imagen${nImagenes === 1 ? '' : 'es'}: la IA las ve)` : ''}`, `${issue.url ? `<p><a href="${esc(issue.url)}" target="_blank" rel="noopener">Abrir en ${sitioDe(issue.url)} ↗</a></p>` : ''}
     <div class="md">${md(issue.descripcion || '(sin descripción)', imagenIssue)}</div>
     ${issue.comentarios && issue.comentarios.length ? `<h4>Comentarios</h4>${issue.comentarios.map((c) => `<div class="comentario"><div class="meta">${esc(c.autor)} · ${esc(String(c.fecha).slice(0, 10))}</div><div class="md">${md(c.texto, imagenIssue)}</div></div>`).join('')}` : ''}
     ${issue.notaUsuario || (t.imagenesNota || []).length ? `<h4>Info adicional que agregaste</h4><div class="md">${md(issue.notaUsuario || '')}</div>
@@ -1376,7 +1556,9 @@ function renderCuerpoTarea(t) {
   if (t.revisiones.length) {
     partes.push(seccion(`Revisión de código (${t.revisiones.length} ronda(s))`, t.revisiones.map((r) => `
       <h4>${esc(r.etiqueta || `Ronda ${r.ronda}`)}</h4><p>${esc(r.resumen)}</p>
+      ${revisionIndependienteHtml(r.independiente)}
       ${r.problemas.length ? `<ul class="problemas">${r.problemas.map((p) => `<li><span class="badge ${p.gravedad === 'alta' ? 'rojo' : p.gravedad === 'media' ? 'ambar' : 'gris'}">${esc(p.gravedad)}</span>
+        ${p.fuente === 'independiente' ? '<span class="badge gris" title="Lo encontró la revisión independiente (/code-review) y el revisor del panel lo confirmó">/code-review</span>' : ''}
         <code>${esc(p.archivo)}${p.linea ? `:${p.linea}` : ''}</code> ${esc(p.descripcion)}${p.sugerencia ? `<div class="meta">Sugerencia: ${esc(p.sugerencia)}</div>` : ''}</li>`).join('')}</ul>` : '<p class="texto-verde">Sin problemas.</p>'}`).join('')));
   }
 
@@ -1384,6 +1566,27 @@ function renderCuerpoTarea(t) {
     const ultima = t.pruebas[t.pruebas.length - 1];
     partes.push(seccion('Pruebas automáticas', `<p>${ultima.ok ? '<span class="texto-verde">Última ejecución correcta.</span>' : '<span class="texto-rojo">La última ejecución falló.</span>'} ${t.pruebas.length} ejecución(es).</p>
       ${ultima.fallos.map((f) => `<pre class="salida">${esc(f)}</pre>`).join('')}`));
+  }
+
+  // Prueba en el navegador: la última pasada con sus capturas; las anteriores, solo en números.
+  if ((t.navegador || []).length) {
+    const ultima = t.navegador[t.navegador.length - 1];
+    const listaErrores = (errores, clase) => (errores || []).map((e) => `<li class="${clase}"><span class="badge gris">${esc(e.tipo)}</span> ${esc(e.texto)}</li>`).join('');
+    const pantallasHtml = ultima.pantallas.map((p) => {
+      const nuevos = p.errores.length;
+      const estado = nuevos ? `<span class="badge rojo">${nuevos} error(es)</span>`
+        : (p.sinComparar || []).length ? '<span class="badge ambar">Con errores sin comparar</span>' : '<span class="badge verde">Bien</span>';
+      const capturas = [p.captura, p.capturaMovil].filter(Boolean);
+      return `<li>
+        <div>${estado} <code>${esc(p.ruta)}</code> <span class="meta">${esc(p.motivo || '')}${p.estado ? ` · respuesta ${p.estado}` : ''}${p.preexistentes ? ` · ${p.preexistentes} error(es) que ya estaban en la rama base` : ''}</span></div>
+        ${nuevos || (p.informativos || []).length || (p.faltaMigrar || []).length || (p.sinComparar || []).length ? `<ul class="problemas">${listaErrores(p.errores, '')}${listaErrores(p.faltaMigrar, 'meta')}${listaErrores(p.informativos, 'meta')}${listaErrores(p.sinComparar, 'meta')}</ul>` : ''}
+        ${capturas.length ? `<div class="miniaturas">${miniaturas(t, capturas)}</div>` : ''}
+      </li>`;
+    }).join('');
+    const previas = t.navegador.slice(0, -1).map((n) => `${esc(n.etiqueta)}: ${n.pantallas.reduce((s, p) => s + p.errores.length, 0)} error(es)`).join(' · ');
+    partes.push(seccion(`Prueba en el navegador (${esc(ultima.etiqueta)} · ${ultima.segundos} s)`, `
+      <p class="meta">El panel abrió estas pantallas con el usuario de prueba del proyecto, sin guardar datos. Solo cuentan como errores los que no estaban en la rama base.${previas ? ` Antes: ${previas}.` : ''}</p>
+      <ul class="pantallas-nav">${pantallasHtml}</ul>`));
   }
 
   if (t.commits.length) {
@@ -1421,10 +1624,24 @@ function duracion(segundos) {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
+// Lo que propuso la revisión independiente (/code-review) y qué descartó el revisor del panel, con el motivo.
+function revisionIndependienteHtml(ind) {
+  if (!ind) return '';
+  const total = (ind.hallazgos || []).length;
+  const descartados = ind.descartados || [];
+  const resumen = total
+    ? `${total} posible(s) problema(s): el revisor del panel confirmó ${ind.confirmados || 0} y descartó ${descartados.length}.`
+    : 'No encontró problemas.';
+  const lista = descartados.length ? `<details><summary>Ver los descartados</summary><ul>${descartados.map((d) => `<li>
+    <code>${esc(d.archivo || '')}${d.linea ? `:${d.linea}` : ''}</code> ${esc(d.problema || '')}<div class="meta">Motivo: ${esc(d.motivo)}</div></li>`).join('')}</ul></details>` : '';
+  return `<p class="meta">Revisión independiente con /code-review de Claude Code (nivel ${esc(ind.nivel || '')}, sin ver el issue ni el plan): ${resumen}</p>${lista}`;
+}
+
 const NOMBRE_AGENTE = {
   analizar: 'Investigar y planificar', investigar: 'Investigar', planificar: 'Planificar', implementar: 'Implementar', corregir: 'Corregir',
-  revisar: 'Revisar código', verificar: 'QA con IA', guia: 'Guía con IA', comentarios: 'Atender ajustes', lecciones: 'Lecciones', preguntar: 'Responder preguntas',
-  compilar: 'Compilar front (sin IA)',
+  revisar: 'Revisar código', revision_independiente: 'Revisión independiente', verificar: 'QA con IA', guia: 'Guía con IA', comentarios: 'Atender ajustes', lecciones: 'Lecciones', preguntar: 'Responder preguntas',
+  conflictos: 'Unir cambios al fusionar', compilar: 'Compilar front (sin IA)',
+  navegador: 'Prueba en el navegador (sin IA)', analisis: 'Blade y PHPStan (sin IA)',
 };
 
 function lineaLog(e) {
@@ -1490,12 +1707,15 @@ function renderModal(nuevo) {
     const abiertas = [...dlg.querySelectorAll('details.seccion')].map((d) => d.open);
     dlg.innerHTML = `<div class="modal-cab">
         <div>
-          <h2>${t.issue.iid ? `#${t.issue.iid} ` : ''}${esc(t.issue.titulo)} ${badgeEstado(t.estado)}</h2>
+          <h2>${t.issue.iid ? `#${t.issue.iid} ` : ''}${esc(t.issue.titulo)} ${badgeEstado(t.estado, t.pausaUsuario, t.actualizarContexto)}</h2>
           <div class="meta">${esc(t.proyecto)} · rama <code>${esc(t.rama)}</code> desde <code>${esc(t.ramaBase)}</code> · costo estimado ${dinero(t.costoUsd)} · creada ${hace(t.creada)}</div>
         </div>
-        <button class="cerrar" data-accion="cerrar-modal" aria-label="Cerrar">✕</button>
+        <div class="cab-acciones">
+          <button class="boton fantasma chico" data-accion="alternar-actividad" title="Más espacio para la conversación">${actividadOculta() ? 'Mostrar actividad' : 'Ocultar actividad'}</button>
+          <button class="cerrar" data-accion="cerrar-modal" aria-label="Cerrar">✕</button>
+        </div>
       </div>
-      <div class="modal-rejilla">
+      <div class="modal-rejilla${actividadOculta() ? ' sin-log' : ''}">
         <div id="tarea-cuerpo" class="modal-cuerpo">${renderCuerpoTarea(t)}</div>
         <aside class="log"><h3>Actividad</h3><div id="tarea-log" class="log-cuerpo">${t.log.map(lineaLog).join('')}</div></aside>
       </div>`;
@@ -1526,6 +1746,9 @@ function colorearDiff(diff) {
   }).join('\n');
 }
 
+// Columna de actividad del detalle de la tarea: se puede ocultar para tener más espacio (se recuerda).
+const actividadOculta = () => leerPreferencia('actividad-oculta') === 'si';
+
 function cerrarModal() {
   E.modal = null;
   const dlg = $('#modal');
@@ -1542,6 +1765,15 @@ async function accion(nombre, el) {
   switch (nombre) {
     case 'proyecto':
       return seleccionarProyecto(el.dataset.nombre);
+    case 'preparar-proyecto': {
+      const nombreProyecto = el.dataset.nombre;
+      if (!confirm(`¿Preparar "${nombreProyecto}" para usarlo con el panel?
+
+Se guarda cómo está ahora como "versión inicial", para que la IA trabaje aparte y siempre puedas volver atrás. Tus archivos no cambian.`)) return undefined;
+      await api('POST', `/api/proyectos/${encodeURIComponent(nombreProyecto)}/preparar`);
+      await cargarProyectos();
+      return seleccionarProyecto(nombreProyecto);
+    }
     case 'configuracion':
     case 'comprobar-configuracion':
       return abrirConfiguracion();
@@ -1551,8 +1783,9 @@ async function accion(nombre, el) {
       if (!f) return undefined;
       let cuerpo;
       if (nombre === 'quitar-token') {
-        if (!confirm('¿Quitar el token de GitLab? Solo podrás crear tareas manuales hasta que pongas otro.')) return undefined;
-        cuerpo = { quitarToken: true };
+        const proveedor = el.dataset.proveedor === 'github' ? 'github' : 'gitlab';
+        if (!confirm(`¿Quitar el token de ${FUENTES[proveedor]}? Sus issues no se podrán leer hasta que pongas otro (las peticiones propias siguen funcionando).`)) return undefined;
+        cuerpo = { quitarToken: proveedor };
       } else {
         const valores = {};
         for (const campo of f.querySelectorAll('[name]')) valores[campo.name] = campo.value;
@@ -1574,6 +1807,14 @@ async function accion(nombre, el) {
       else if (E.pestana === 'issues') { E.issues = null; E.errorIssues = null; renderContenido(); } // con el token nuevo
       return undefined;
     }
+    case 'alternar-actividad': {
+      const ocultar = !actividadOculta();
+      guardarPreferencia('actividad-oculta', ocultar ? 'si' : 'no');
+      const rejilla = $('#modal .modal-rejilla');
+      if (rejilla) rejilla.classList.toggle('sin-log', ocultar);
+      el.textContent = ocultar ? 'Mostrar actividad' : 'Ocultar actividad';
+      return undefined;
+    }
     case 'crear-token-manual': {
       // "https://git.empresa.com/grupo" -> "git.empresa.com"
       const host = $('#gitlab-manual').value.trim().replace(/^[a-z]+:\/\//i, '').replace(/^[^@/]*@/, '').split('/')[0];
@@ -1593,7 +1834,7 @@ async function accion(nombre, el) {
       }
       campo.focus();
       el.disabled = true;
-      return aviso('Listo. Pulsa "Guardar ajustes" para aplicarlo.', 'ok');
+      return aviso('Listo. Pulsa "Guardar opciones" para aplicarlo.', 'ok');
     }
     case 'guardar-config-proyecto': {
       const f = $('#form-proyecto');
@@ -1605,17 +1846,25 @@ async function accion(nombre, el) {
         compilar: campo('compilar').value,
         pruebas: campo('pruebas').value,
         instrucciones: campo('instrucciones').value,
+        motor: campo('motor').value,
+        modelo: campo('modelo').value,
+        copia: campo('copia').checked,
+        paralelo: Number(campo('paralelo').value),
         relacionados: [...campo('relacionados').selectedOptions].map((o) => o.value),
+        editables: [...campo('editables').selectedOptions].map((o) => o.value),
         api: { repo: campo('api_repo').value, local: campo('api_local').value },
       };
       E.configProyecto = await api('POST', `/api/proyectos/${proyecto}/configuracion`, cuerpo);
       renderContenido();
-      aviso('Ajustes del proyecto guardados.', 'ok');
+      aviso(E.configProyecto.totalSubido
+        ? `Opciones guardadas. El total de tareas a la vez del panel subió a ${E.configProyecto.totalSubido} para que este proyecto pueda usarlas.`
+        : 'Opciones del proyecto guardadas.', 'ok');
       cargarDetalle();
       return undefined;
     }
     case 'pestana':
       E.pestana = el.dataset.id;
+      if (E.pestana === 'ramas') E.ramasFusionadas = null;
       guardarPreferencia('pestana', E.pestana);
       actualizarDireccion();
       renderPestanas();
@@ -1645,6 +1894,7 @@ async function accion(nombre, el) {
       el.textContent = 'Cargando…';
       return cargarMasIssues();
     case 'ejecutar': {
+      if (!confirmarRama(E.ramaBase)) return undefined;
       const iids = [...E.seleccion];
       // La info adicional (texto y capturas) de cada issue marcado.
       const notas = {};
@@ -1692,6 +1942,16 @@ async function accion(nombre, el) {
       if (!confirm('¿Cancelar esta tarea? Si ya empezó a implementar, lo hecho queda guardado en su rama.')) return undefined;
       await api('POST', `/api/tareas/${id}/cancelar`);
       return aviso('Cancelando…');
+    case 'pausar':
+      await api('POST', `/api/tareas/${id}/pausar`);
+      aviso('Pausando: se guarda lo hecho y el proyecto vuelve a tu rama. Si está compilando el front, espera a que termine esa compilación.', 'ok');
+      cargarTareas();
+      if (E.modal && E.modal.tipo === 'tarea' && E.modal.id === id) refrescarTareaAbierta();
+      return undefined;
+    case 'priorizar':
+      await api('POST', `/api/tareas/${id}/priorizar`);
+      aviso('Pasó al frente de la cola.', 'ok');
+      return cargarTareas();
     case 'continuar':
       await api('POST', `/api/tareas/${id}/continuar`);
       aviso('La tarea sigue desde donde quedó.', 'ok');
@@ -1701,9 +1961,29 @@ async function accion(nombre, el) {
     case 'reintentar': {
       const commits = Number(el.dataset.commits || 0);
       const costo = Number(el.dataset.costo || 0);
-      if ((commits || costo >= 1) && !confirm(`"Repetir" empieza de cero con una tarea nueva: vuelve a investigar, planificar e implementar (esta ya hizo ${commits} commit(s) y gastó unos ${dinero(costo)}).\n\nSi solo quieres terminarla, usa "Continuar". ¿Repetir de todos modos?`)) return undefined;
+      if (!confirm(`"Repetir" empieza de cero: una tarea nueva reemplaza a esta, que se borra junto con su rama${commits ? ` (hizo ${commits} commit(s) y gastó unos ${dinero(costo)})` : ''}.\n\nSi solo quieres terminarla, usa "Continuar". ¿Repetir de todos modos?`)) return undefined;
       const r = await api('POST', `/api/tareas/${id}/reintentar`);
-      aviso(r.creadas.length ? 'Nueva tarea en cola.' : (r.omitidas.join('; ') || 'No se creó la tarea.'), r.creadas.length ? 'ok' : 'error');
+      aviso(r.creadas.length ? 'Nueva tarea en cola: reemplaza a la anterior.' : (r.omitidas.join('; ') || 'No se creó la tarea.'), r.creadas.length ? 'ok' : 'error');
+      if (r.reemplazada && E.modal && E.modal.tipo === 'tarea' && E.modal.id === r.reemplazada) cerrarModal();
+      return cargarTareas();
+    }
+    case 'archivar': {
+      const r = await api('POST', `/api/tareas/${id}/archivar`);
+      aviso(r.ramaBorrada ? 'Marcada como terminada. Su rama se borró porque ya está en tu rama base.' : 'Marcada como terminada.', 'ok');
+      cargarTareas();
+      if (E.modal && E.modal.tipo === 'tarea' && E.modal.id === id) refrescarTareaAbierta();
+      return undefined;
+    }
+    case 'desarchivar':
+      await api('POST', `/api/tareas/${id}/desarchivar`);
+      aviso('La tarea volvió a la lista.', 'ok');
+      return cargarTareas();
+    case 'limpiar-ramas': {
+      if (!confirm(`¿Borrar ${el.dataset.n} rama(s) ia/ que ya están enteras en tu rama base? No se pierde nada: su contenido ya está ahí.`)) return undefined;
+      const r = await api('POST', `/api/proyectos/${proyecto}/limpiar-ramas`);
+      aviso(`Se borraron ${r.borradas.length} rama(s).`, 'ok');
+      E.ramasFusionadas = null;
+      cargarDetalle();
       return cargarTareas();
     }
     case 'restaurar':
@@ -1717,7 +1997,7 @@ async function accion(nombre, el) {
       return cargarTareas();
     case 'probar': {
       const r = await api('POST', `/api/proyectos/${proyecto}/probar`, { rama: el.dataset.rama });
-      aviso(`${E.actual} ahora está en ${r.rama}. Ábrelo en ${r.url}.`, 'ok');
+      aviso(`${E.actual} ahora está en ${r.rama}${r.otros && r.otros.length ? ` (y ${r.otros.join(', ')} también)` : ''}. Ábrelo en ${r.url}.`, 'ok');
       // Si hay que hacer algo antes de probar (migrar, compilar...), se muestra en grande para que no se pase.
       if (r.antesDeProbar && r.antesDeProbar.length) {
         E.modal = { tipo: 'antes', datos: r };
@@ -1772,16 +2052,40 @@ async function accion(nombre, el) {
       if (caja) caja.scrollIntoView({ block: 'end' });
       return undefined;
     }
+    case 'al-dia': {
+      const base = el.dataset.base || 'tu rama';
+      if (!confirm(`¿Poner la rama al día con ${base}?\n\nSe pone encima de lo nuevo de ${base} (si los dos cambiaron las mismas líneas, la IA une los cambios) y se recompila el front. No se fusiona nada. Si ${base} cambió de versión de Laravel desde que se hizo la tarea, la IA además adapta el cambio a la versión nueva.`)) return undefined;
+      el.disabled = true;
+      el.textContent = 'Poniendo al día…';
+      const reloj = setTimeout(() => aviso('Sigue poniéndola al día: si la IA está uniendo cambios o se está compilando el front, puede tardar unos minutos. El avance está en la actividad de la tarea.'), 10000);
+      try {
+        const r = await api('POST', `/api/tareas/${id}/al-dia`);
+        aviso(r.mensaje, 'ok');
+      } finally {
+        clearTimeout(reloj);
+        el.disabled = false;
+      }
+      cargarTareas();
+      cargarDetalle();
+      if (E.modal && E.modal.tipo === 'tarea' && E.modal.id === id) refrescarTareaAbierta();
+      return undefined;
+    }
     case 'fusionar': {
       const base = el.dataset.base || 'tu rama';
-      if (!confirm(`¿Fusionar en ${base}?\n\nLa rama queda en ${base} como un solo commit con tu formato de commit. Si ${base} avanzó, se pone al día y se recompila el front si hace falta. No se sube nada: después haces git push.`)) return undefined;
+      const otros = el.dataset.otros ? `\n\nTambién se fusiona en ${el.dataset.otros}: cada uno queda en su rama como un solo commit sin el número del issue.` : '';
+      if (!confirm(`¿Fusionar en ${base}?\n\nLa rama queda en ${base} como un solo commit con tu formato de commit. Si ${base} avanzó, se pone al día y se recompila el front si hace falta; si los dos cambiaron las mismas líneas, la IA une los cambios.${otros} No se sube nada: después haces git push.`)) return undefined;
       el.disabled = true;
       el.textContent = 'Fusionando…';
+      // Si tarda es porque compila o porque la IA está uniendo cambios: el avance se ve en la actividad de la tarea.
+      const reloj = setTimeout(() => aviso('Sigue fusionando: si tu rama cambió lo mismo que la de la IA, un agente está uniendo los cambios (puede tardar unos minutos). El avance está en la actividad de la tarea.'), 10000);
       try {
         const r = await api('POST', `/api/tareas/${id}/fusionar`);
         await copiarTexto(r.comando).catch(() => {});
-        aviso(`Listo: ${r.asunto} quedó en ${r.base}. Para subirla: ${r.comando} (ya está copiado).`, 'ok');
+        aviso(r.union
+          ? `${r.mensaje} La IA unió cambios en ${r.union.archivos.map((a) => a.ruta).join(', ')}: pruébalo antes de subir. Para subirla: ${r.comando} (ya está copiado).`
+          : `${r.mensaje} Para subirla: ${r.comando} (ya está copiado).`, r.fallos && r.fallos.length ? 'info' : 'ok');
       } finally {
+        clearTimeout(reloj);
         el.disabled = false;
       }
       cargarTareas();
@@ -1799,19 +2103,19 @@ async function accion(nombre, el) {
       return undefined;
     }
     case 'quitar-api': {
-      if (!confirm('¿Quitar los cambios de esta tarea en el API?\n\nEsos archivos vuelven a como estaban antes de la tarea. Los que cambiaste después no se tocan.')) return undefined;
+      if (!confirm('¿Quitar los cambios de esta tarea en otros repos?\n\nSe borra la rama de la tarea en cada uno (tu rama no se tocó). En tareas de antes, los archivos vuelven a como estaban; los que cambiaste después no se tocan.')) return undefined;
       const r = await api('POST', `/api/tareas/${id}/quitar-api`);
-      aviso(`${r.revertidos.length} archivo(s) del API restaurados${r.omitidos.length ? `; no se tocaron ${r.omitidos.join(', ')}` : ''}.`, r.omitidos.length ? 'info' : 'ok');
+      aviso(`${r.revertidos.length ? `Se quitaron: ${r.revertidos.join(', ')}` : 'No se quitó nada'}${r.omitidos.length ? `; no se tocaron ${r.omitidos.join(', ')}` : ''}.`, r.omitidos.length ? 'info' : 'ok');
       cargarTareas();
       if (E.modal && E.modal.tipo === 'tarea' && E.modal.id === id) refrescarTareaAbierta();
       return undefined;
     }
     case 'copiar-push':
-      await copiarTexto(`git push origin ${el.dataset.base}`);
+      await copiarTexto(el.dataset.comando || `git push origin ${el.dataset.base}`);
       return aviso('Copiado. Pégalo en la terminal de VS Code (en la carpeta del proyecto).', 'ok');
     case 'volver': {
       const r = await api('POST', `/api/proyectos/${proyecto}/volver`);
-      aviso(`${E.actual} volvió a ${r.rama}.`, 'ok');
+      aviso(`${E.actual} volvió a ${r.rama}.${r.otros && r.otros.length ? ` También volvió ${r.otros.join(', ')}.` : ''}`, 'ok');
       await cargarDetalle();
       return cargarProyectos();
     }
@@ -1833,6 +2137,9 @@ async function accion(nombre, el) {
       E.modal = { tipo: 'mapa', datos };
       return renderModal(true);
     }
+    case 'recargar':
+      location.reload();
+      return undefined;
     case 'probar-aviso':
       await api('POST', '/api/avisos/prueba');
       return aviso('Aviso de prueba enviado: debería aparecer en la esquina de tu pantalla.', 'ok');
@@ -1923,6 +2230,10 @@ document.addEventListener('click', (ev) => {
   Promise.resolve(accion(el.dataset.accion, el)).catch((e) => aviso(e.message, 'error'));
 });
 
+document.addEventListener('toggle', (ev) => {
+  if (ev.target.matches && ev.target.matches('details.terminadas')) E.verTerminadas = ev.target.open;
+}, true);
+
 document.addEventListener('change', (ev) => {
   const filtro = { 'filtro-etiqueta': 'etiqueta', 'filtro-orden': 'orden', 'filtro-asignado': 'asignado', 'filtro-autor': 'autor' }[ev.target.id];
   if (filtro) {
@@ -1944,6 +2255,11 @@ document.addEventListener('change', (ev) => {
     const barra = $('#filtros-issues');
     if (barra) barra.innerHTML = barraFiltros();
     renderListaIssues();
+  } else if (ev.target.closest('#form-proyecto') && ['paralelo', 'copia'].includes(ev.target.name)) {
+    // Varias tareas a la vez necesitan la copia aparte; sin copia trabajan de a una en tu carpeta.
+    const f = ev.target.form;
+    if (ev.target.name === 'paralelo' && Number(ev.target.value) > 1) f.elements.namedItem('copia').checked = true;
+    if (ev.target.name === 'copia' && !ev.target.checked) f.elements.namedItem('paralelo').value = '1';
   } else if (ev.target.id === 'rama-base') {
     E.ramaBase = ev.target.value;
     renderPieSeleccion();
@@ -2061,6 +2377,7 @@ document.addEventListener('submit', async (ev) => {
       aviso(e.message, 'error');
     }
   } else if (ev.target.id === 'form-manual') {
+    if (!confirmarRama(E.ramaBase)) return;
     const form = ev.target;
     const boton = form.querySelector('#enviar-peticion');
     boton.disabled = true;
@@ -2119,6 +2436,7 @@ $('#modal').addEventListener('click', (ev) => { if (ev.target.id === 'modal') ce
 function conectarEventos() {
   const fuente = new EventSource('/api/eventos');
   fuente.onopen = () => cargarEstado();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') cargarEstado(); });
   fuente.onerror = () => { E.estado = null; renderEstadoGlobal(); };
   fuente.onmessage = (mensaje) => {
     const ev = JSON.parse(mensaje.data);

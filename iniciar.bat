@@ -21,10 +21,30 @@ if not defined NODE (
   exit /b 1
 )
 
+rem Dependencias del panel (playwright-core, para la prueba en el navegador): se instalan solas la primera vez y
+rem cuando una actualizacion trae otras (package-lock.json mas nuevo que lo instalado).
+"%NODE%" -e "const fs=require('fs');const t=(f)=>{try{return fs.statSync(f).mtimeMs}catch(e){return 0}};process.exit(t('node_modules/playwright-core/package.json')&&t('package-lock.json')-t('node_modules/.package-lock.json')<60000?0:1)" || call :dependencias
+
 "%NODE%" servidor.js
 echo.
 echo El panel se detuvo.
 pause
+exit /b
+
+:dependencias
+set "NPM=npm"
+if /i not "%NODE%"=="node" for %%F in ("%NODE%") do if exist "%%~dpFnpm.cmd" set "NPM=%%~dpFnpm.cmd"
+echo.
+echo Instalando las dependencias del panel, solo esta vez...
+if exist package-lock.json (call "%NPM%" ci --no-audit --no-fund) else (call "%NPM%" install --no-audit --no-fund)
+if errorlevel 1 (
+  echo.
+  echo No se pudieron instalar las dependencias. Revisa tu conexion a internet y ejecuta en esta carpeta:
+  echo   npm install
+  echo El panel arranca igual, pero sin la prueba en el navegador.
+  echo.
+  pause
+)
 exit /b
 
 :probar

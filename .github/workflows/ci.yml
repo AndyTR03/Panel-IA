@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  revisar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Dependencias
+        run: npm ci --no-audit --no-fund
+
+      - name: Sintaxis de JavaScript
+        shell: pwsh
+        run: |
+          $archivos = @(Get-ChildItem lib, herramientas, web, test -Filter *.js -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/]vendor[\\/]' }) + @(Get-Item servidor.js)
+          foreach ($a in $archivos) {
+            node --check $a.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+      - name: Pruebas
+        run: npm test
+
+      - name: Sin tokens, claves ni archivos personales
+        run: node herramientas/revisar-publicacion.js
+
+      - name: Revisión del equipo (modo CI)
+        run: node herramientas/doctor.js --ci

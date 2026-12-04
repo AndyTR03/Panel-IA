@@ -1,0 +1,9 @@
+# Configuración que usa el panel: nivel bajo (errores seguros, no estilo) y solo los archivos que cambió la IA.
+# El panel además se queda solo con los errores de las líneas que la IA agregó o modificó.
+parameters:
+	level: 1
+	bootstrapFiles:
+		- bootstrap.php
+	reportUnmatchedIgnoredErrors: false
+	treatPhpDocTypesAsCertain: false
+	tmpDir: %env.PANEL_PHPSTAN_TMP%
