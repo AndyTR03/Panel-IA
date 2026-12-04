@@ -339,12 +339,21 @@ El panel trabaja en la **carpeta real** de cada proyecto, la misma que abres en 
    capturas) y pulsa **Ejecutar con IA**. Mientras la IA trabaja, **no edites ese proyecto** ni cambies de
    rama: el panel lo indica con un aviso azul.
 3. Cuando termina, recibes un aviso de Windows y la tarea queda **Lista para probar**. Pulsa
-   **Probar en local**: la carpeta pasa a la rama `ia/...`. En VS Code verás esa rama en la barra inferior
-   y los archivos con los cambios.
+   **Probar en local**: la carpeta pasa a la rama `ia/...` y el panel **la deja lista sola**: instala las
+   dependencias (`composer install`, `npm install`), completa el `.env` con lo nuevo de `.env.example` y la
+   clave, compila las pantallas, crea la base de datos si no existe, corre las migraciones (y los seeders si la
+   base es nueva) y comprueba que la página de inicio abra. Una ventana muestra cada paso. En VS Code verás esa
+   rama en la barra inferior y los archivos con los cambios.
 4. **Revisa los cambios** en VS Code (vista Control de código fuente, o en la terminal
    `git diff master...ia/123-...`) o con **Ver cambios** en el panel.
-5. **Prueba** en `http://<tu-proyecto>.test`. Si la tarea indica pasos previos (migraciones, `composer install`),
-   ejecútalos en la terminal de VS Code.
+5. **Prueba** con el botón **Abrir** de esa ventana: `http://<tu-proyecto>.test` o, si Laragon todavía no creó
+   esa dirección (proyecto nuevo), un servidor del panel en `http://127.0.0.1:<puerto>` que queda encendido
+   mientras el panel esté abierto. Si un paso falla:
+   - **Por el código de la rama** (una migración, un seeder, la página da error 500): pulsa **Que la IA lo
+     arregle**. El panel le pasa el error como un ajuste y, cuando termina, vuelve a preparar la rama solo.
+   - **Por el equipo** (MySQL apagado, sin internet, la versión de PHP o de Node): la ventana dice qué tocar en
+     Laragon; luego pulsa **Reintentar**.
+   - **Cargar datos de prueba** vuelve a correr los seeders en una base que ya tiene datos.
 6. ¿Algo no está bien? En el detalle de la tarea:
    - **Preguntar:** dudas sobre el código de la rama, sin cambiar nada.
    - **Pedir ajuste:** qué corregir, con capturas (Ctrl+V). La IA lo corrige en la misma rama.

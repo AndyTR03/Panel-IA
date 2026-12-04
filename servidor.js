@@ -10,6 +10,7 @@ const git = require('./lib/git');
 const issues = require('./lib/issues');
 const tareas = require('./lib/tareas');
 const pipeline = require('./lib/pipeline');
+const preparar = require('./lib/preparar');
 const lecciones = require('./lib/lecciones');
 const mapa = require('./lib/mapa');
 const claude = require('./lib/claude');
@@ -50,6 +51,7 @@ function tareaDeRama(proyecto, rama) {
 
 // Con copia de trabajo la IA no usa tu carpeta (salvo el ajuste de la rama que tienes abierta o una fusión): puedes cambiar de rama aunque esté trabajando.
 function exigirCarpetaLibre(p) {
+  if (preparar.enCurso(p.nombre)) throw new ErrorHttp(409, 'El panel está preparando el proyecto para probar. Espera a que termine.');
   if (pipeline.carpetaOcupada(p.nombre) || (pipeline.ocupado(p.nombre) && !pipeline.usaCopia(p.nombre))) {
     throw new ErrorHttp(409, 'La IA está trabajando en este proyecto. Espera a que termine.');
   }
@@ -170,7 +172,8 @@ ruta('GET', '/api/proyectos/:nombre', async ({ params }) => {
     ramaAntesDeProbar: tareas.ramaAntesDeProbar(p.nombre),
     php: elegirPhp(p.dir, cfg.php),
     config: cfg,
-    url: pipeline.urlLocal(p.nombre),
+    url: preparar.url(p.nombre) || pipeline.urlLocal(p.nombre),
+    preparacion: preparar.estado(p.nombre),
     lecciones: {
       activas: suyasLecciones.filter((l) => l.estado === 'activa').length,
       propuestas: suyasLecciones.filter(lecciones.porRevisar).length,
@@ -279,7 +282,9 @@ ruta('POST', '/api/proyectos/:nombre/probar', async ({ params, cuerpo }) => {
   const otros = t ? await pipeline.probarOtros(t) : [];
   if (!actual.startsWith('ia/') && actual !== 'HEAD') tareas.recordarRamaAntesDeProbar(p.nombre, actual);
   await git.cambiar(p.dir, cuerpo.rama);
-  return { rama: cuerpo.rama, otros, antesDeProbar: t ? t.antesDeProbar : [], url: pipeline.urlLocal(p.nombre) };
+  // Deja la rama lista sola (dependencias, .env, base de datos, pantallas y una dirección que abra).
+  const preparacion = preparar.iniciar(p, { rama: cuerpo.rama, tareaId: t ? t.id : null });
+  return { rama: cuerpo.rama, otros, antesDeProbar: t ? t.antesDeProbar : [], url: preparar.url(p.nombre) || pipeline.urlLocal(p.nombre), preparacion };
 });
 
 ruta('POST', '/api/proyectos/:nombre/volver', async ({ params }) => {
@@ -293,8 +298,20 @@ ruta('POST', '/api/proyectos/:nombre/volver', async ({ params }) => {
   await git.cambiar(p.dir, destino);
   tareas.recordarRamaAntesDeProbar(p.nombre, null);
   const otros = t ? await pipeline.volverOtros(t) : [];
-  return { rama: destino, otros };
+  const preparacion = preparar.iniciar(p, { rama: destino });
+  return { rama: destino, otros, preparacion };
 });
+
+// Preparar de nuevo la rama abierta (o solo cargar los datos de prueba) y pedirle a la IA que arregle lo que falló.
+ruta('GET', '/api/proyectos/:nombre/preparacion', async ({ params }) => preparar.estado(proyectos.obtener(params.nombre).nombre));
+ruta('POST', '/api/proyectos/:nombre/preparacion', async ({ params, cuerpo }) => {
+  const p = proyectos.obtener(params.nombre);
+  exigirCarpetaLibre(p);
+  const rama = await git.ramaActual(p.dir);
+  const t = rama.startsWith('ia/') ? tareaDeRama(p.nombre, rama) : null;
+  return preparar.iniciar(p, { rama, tareaId: t ? t.id : null, soloDatos: Boolean(cuerpo.soloDatos) });
+});
+ruta('POST', '/api/proyectos/:nombre/preparacion/arreglar', async ({ params }) => preparar.pedirArreglo(proyectos.obtener(params.nombre).nombre));
 
 ruta('POST', '/api/proyectos/:nombre/eliminar-rama', async ({ params, cuerpo }) => {
   const p = proyectos.obtener(params.nombre);
@@ -520,6 +537,7 @@ let cerrando = false;
 async function cerrar(senal) {
   if (cerrando) process.exit(1); // un segundo Ctrl+C fuerza la salida
   cerrando = true;
+  preparar.detenerServidores();
   const n = pipeline.detenerTodo('Se detuvo porque se cerró el panel. Lo que alcanzó a hacer quedó guardado en su rama.');
   if (n) console.log(`Deteniendo ${n} tarea(s) y devolviendo los proyectos a su rama…`);
   // Al cerrar la ventana Windows da pocos segundos; con Ctrl+C hay más margen.

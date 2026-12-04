@@ -358,6 +358,12 @@ dialog::backdrop { background: rgba(10, 14, 22, .55); }
 .pantallas-nav .problemas { margin: 6px 0 0; font-size: 13px; word-break: break-word; }
 .commits { list-style: none; padding: 0; margin: 0 0 10px; }
 .antes-lista { font-size: 15px; display: grid; gap: 10px; margin: 4px 0 18px; padding-left: 22px; }
+/* "Probar en local": los pasos que el panel hace solo para dejar la rama lista */
+.pasos-prep { list-style: none; padding: 0; margin: 4px 0 14px; display: grid; gap: 10px; }
+.paso-prep { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; font-size: 14.5px; }
+.paso-prep.pendiente { color: var(--texto-suave); }
+.paso-prep.error > div > div:first-child { color: var(--rojo); font-weight: 600; }
+.paso-icono { display: inline-flex; justify-content: center; align-items: center; height: 21px; font-weight: 700; }
 .costos { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .costos li { display: grid; grid-template-columns: 130px 1fr 120px; gap: 10px; align-items: center; font-size: 13px; }
 .barra-costo { height: 8px; background: var(--gris-suave); border-radius: 4px; overflow: hidden; }

@@ -483,6 +483,7 @@ function renderCabecera() {
         <span>Rama actual: <code>${esc(d.ramaActual)}</code></span>
         ${d.totalCambios ? `<span class="chip ambar" title="${esc(d.cambios.join('\n'))}">${d.totalCambios} archivo(s) sin commitear</span>` : '<span class="chip verde">Sin cambios pendientes</span>'}
         <a class="boton secundario chico" href="${esc(d.url)}" target="_blank" rel="noopener">Abrir ${esc(d.url.replace('http://', ''))} ↗</a>
+        ${chipPreparacion(d.preparacion)}
       </div>
       ${d.tareaCarpeta ? `<div class="banner azul"><strong>La IA está ajustando <code>${esc(d.ramaActual)}</code> en tu carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine. <button class="enlace" data-accion="ver-tarea" data-id="${esc(d.tareaCarpeta)}">Ver progreso</button></div>` : ''}
       ${d.fusionando ? `<div class="banner azul"><strong>Fusionando en tu carpeta.</strong> No edites archivos de ${esc(d.nombre)} ni cambies de rama hasta que termine. <button class="enlace" data-accion="ver-tarea" data-id="${esc(d.fusionando)}">Ver progreso</button></div>` : ''}
@@ -494,6 +495,51 @@ function renderCabecera() {
       ${interrumpida && !d.ocupado ? `<div class="banner rojo"><span>La tarea <strong>${esc(interrumpida.issue.titulo)}</strong> se interrumpió y dejó el proyecto en <code>${esc(d.ramaActual)}</code>.</span>
         <button class="boton chico" data-accion="restaurar" data-id="${esc(interrumpida.id)}">Restaurar mi rama</button></div>` : ''}
     </div>`;
+}
+
+// "Probar en local" prepara la rama solo (lib/preparar.js): aquí se ve si sigue, si quedó lista o qué falló.
+function chipPreparacion(e) {
+  if (!e) return '';
+  if (e.estado === 'preparando') return '<button class="chip azul boton-chip" data-accion="probar-ver"><span class="punto azul"></span> Preparando para probar…</button>';
+  if (e.estado === 'error') return '<button class="chip rojo boton-chip" data-accion="probar-ver">No se pudo preparar: ver qué pasó</button>';
+  return '<button class="chip verde boton-chip" data-accion="probar-ver" title="Qué hizo el panel para dejarla lista">Lista para probar</button>';
+}
+
+// En Laravel, "Probar en local" hace solo lo de "Antes de probar" (dependencias, .env, migraciones, pantallas). Los
+// seeders corren solos solo en una base nueva: en una que ya tiene datos, los cargas con un botón si los necesitas.
+function pasosManuales(t) {
+  if (!(E.detalle && E.detalle.tipos.includes('laravel'))) return t.antesDeProbar;
+  return t.antesDeProbar.some((a) => /seeders/i.test(a))
+    ? ['Hay datos de prueba nuevos o cambiados: si los necesitas, pulsa **Cargar datos de prueba** en la ventana de «Probar en local».'] : [];
+}
+
+const ICONO_PASO = { pendiente: '<span class="paso-icono">·</span>', corriendo: '<span class="paso-icono"><span class="punto azul"></span></span>', ok: '<span class="paso-icono texto-verde">✔</span>', error: '<span class="paso-icono texto-rojo">✖</span>' };
+
+function renderPreparacion(e) {
+  const titulo = { preparando: 'Preparando para probar', listo: 'Lista para probar', error: 'No se pudo preparar' }[e.estado];
+  const pasos = e.pasos.map((p) => `<li class="paso-prep ${esc(p.estado)}">${ICONO_PASO[p.estado] || ''}<div><div>${esc(p.nombre)}</div>${p.detalle ? `<div class="meta">${esc(p.detalle)}</div>` : ''}</div></li>`).join('');
+  const notas = e.notas.map((n) => `<div class="nota-caja">${esc(n)}</div>`).join('');
+  const conBase = e.pasos.some((p) => p.id === 'bd' || p.id === 'datos');
+  let pie = '<p class="nota">Puedes cerrar esta ventana: sigue sola y el panel te avisa al terminar.</p>';
+  if (e.estado === 'listo') {
+    pie = `<div class="fila-botones derecha">
+      ${conBase ? '<button class="boton secundario" data-accion="probar-datos" title="Vuelve a correr los seeders">Cargar datos de prueba</button>' : ''}
+      ${e.tareaId ? `<button class="boton secundario" data-accion="ver-tarea" data-id="${esc(e.tareaId)}">Ver qué probar</button>` : ''}
+      ${e.url ? `<a class="boton" href="${esc(e.url)}" target="_blank" rel="noopener">Abrir ${esc(e.url.replace('http://', ''))} ↗</a>` : ''}</div>`;
+  } else if (e.estado === 'error') {
+    const err = e.error;
+    const arreglar = !err.deEntorno && e.tareaId
+      ? (err.arregloPedido ? '<span class="chip verde">La IA ya lo está arreglando</span>' : '<button class="boton" data-accion="probar-arreglar">Que la IA lo arregle</button>')
+      : '';
+    pie = `<div class="${err.deEntorno ? 'aviso-caja' : 'error-caja'}"><strong>${esc(err.paso)}:</strong> ${esc(err.ayuda)}</div>
+      <details class="salida-det"><summary>Ver el error completo</summary><pre class="salida">${esc(err.salida)}</pre></details>
+      <div class="fila-botones derecha"><button class="boton secundario" data-accion="probar-reintentar">Reintentar</button>${arreglar}</div>`;
+  }
+  return `<div class="modal-cab">
+      <div><h2>${titulo} <code>${esc(e.rama)}</code></h2><div class="meta">El panel hace estos pasos solo: no hace falta abrir una terminal.</div></div>
+      <button class="cerrar" data-accion="cerrar-modal" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="modal-cuerpo"><ol class="pasos-prep">${pasos}</ol>${notas}${pie}</div>`;
 }
 
 function renderPestanas() {
@@ -889,8 +935,11 @@ function botonesRamaLista(t, chico = true) {
   const ocupado = carpetaEnUso(d) ? 'disabled title="La IA está usando tu carpeta de este proyecto"' : '';
   const b = [];
   if (t.estado === 'completada' && t.ramaCreada) {
-    if (d && d.ramaActual === t.rama) {
-      b.push(`<a class="boton secundario${c}" href="${esc(d.url)}" target="_blank" rel="noopener" title="El proyecto ya está en esta rama">Abrir ${esc(d.url.replace('http://', ''))} ↗</a>`);
+    const prep = d && d.preparacion && d.preparacion.rama === t.rama ? d.preparacion : null;
+    if (d && d.ramaActual === t.rama && prep && prep.estado === 'listo' && prep.url) {
+      b.push(`<a class="boton${c}" href="${esc(prep.url)}" target="_blank" rel="noopener" title="El proyecto ya está en esta rama y listo para probar">Abrir ${esc(prep.url.replace('http://', ''))} ↗</a>`);
+    } else if (d && d.ramaActual === t.rama && prep && prep.estado !== 'listo') {
+      b.push(`<button class="boton secundario${c}" data-accion="probar-ver">${prep.estado === 'preparando' ? 'Preparando para probar…' : 'No se pudo preparar: ver'}</button>`);
     } else {
       b.push(`<button class="boton${c}" data-accion="probar" data-rama="${esc(t.rama)}" ${ocupado}>Probar en local</button>`);
     }
@@ -1046,13 +1095,16 @@ function renderRamas(el) {
   const fusionadas = E.ramasFusionadas || [];
   el.innerHTML = (fusionadas.length ? `<div class="nota-caja fila-limpiar"><span><strong>${fusionadas.length} rama(s)</strong> ya están enteras en tu rama base: se pueden borrar sin perder nada.</span>
       <button class="boton secundario chico" data-accion="limpiar-ramas" data-n="${fusionadas.length}" ${d.ocupado ? 'disabled title="La IA está trabajando en este proyecto"' : ''}>Borrarlas</button></div>` : '')
-    + `<p class="nota">"Probar" cambia la carpeta del proyecto a esa rama, así la ves en ${esc(d.url)} como siempre. Luego usa "Volver" para regresar a tu rama.</p>` +
+    + `<p class="nota">"Probar" cambia la carpeta del proyecto a esa rama y la deja lista sola (dependencias, base de datos y pantallas) para verla en ${esc(d.url)}. Luego usa "Volver" para regresar a tu rama.</p>` +
     d.ramasIa.map((r) => {
       const t = r.tarea;
       const botones = [];
       if (r.actual) {
         if (d.ramaAntesDeProbar) botones.push(`<button class="boton chico" data-accion="volver">Volver a ${esc(d.ramaAntesDeProbar)}</button>`);
-        botones.push(`<a class="boton secundario chico" href="${esc(d.url)}" target="_blank" rel="noopener">Abrir sitio ↗</a>`);
+        const prep = d.preparacion && d.preparacion.rama === r.rama ? d.preparacion : null;
+        if (prep && prep.estado === 'listo' && prep.url) botones.push(`<a class="boton secundario chico" href="${esc(prep.url)}" target="_blank" rel="noopener">Abrir sitio ↗</a>`);
+        else if (prep) botones.push(`<button class="boton secundario chico" data-accion="probar-ver">${prep.estado === 'preparando' ? 'Preparando…' : 'No se pudo preparar: ver'}</button>`);
+        else botones.push(`<button class="boton secundario chico" data-accion="probar" data-rama="${esc(r.rama)}" ${carpetaEnUso(d) ? 'disabled' : ''}>Preparar y abrir</button>`);
       } else {
         const enUso = carpetaEnUso(d) || Boolean(t && (d.tareasActivas || [d.tareaActiva]).includes(t.id));
         botones.push(`<button class="boton chico" data-accion="probar" data-rama="${esc(r.rama)}" ${enUso ? 'disabled title="La IA está trabajando en este proyecto"' : ''}>Probar en local</button>`);
@@ -1075,7 +1127,7 @@ function renderRamas(el) {
         ${t && t.fusion ? `<div class="meta">Ya está en <code>${esc(t.fusion.base)}</code> (${esc(t.fusion.corto)})${t.fusion.subida ? ' y subida: esta rama se puede borrar.' : '.'}</div>` : ''}
         <div class="meta">${r.commits != null ? `${r.commits} commit(s) sobre <code>${esc(r.base)}</code> · ` : ''}último commit ${hace(r.fecha)}: ${esc(r.asunto)}</div>
         ${t && t.avisos.length ? `<div class="aviso-caja">${t.avisos.map((a) => `<div>${esc(a)}</div>`).join('')}</div>` : ''}
-        ${r.actual && t && t.antesDeProbar.length ? `<div class="nota-caja"><strong>Antes de probar:</strong><ul>${t.antesDeProbar.map((a) => `<li>${md(a).replace(/^<p>|<\/p>$/g, '')}</li>`).join('')}</ul></div>` : ''}
+        ${r.actual && t && pasosManuales(t).length ? `<div class="nota-caja"><strong>Antes de probar:</strong><ul>${pasosManuales(t).map((a) => `<li>${md(a).replace(/^<p>|<\/p>$/g, '')}</li>`).join('')}</ul></div>` : ''}
       </article>`;
     }).join('');
 }
@@ -1494,8 +1546,10 @@ function renderCuerpoTarea(t) {
   }
 
   if (t.estado === 'completada' || t.guia || t.antesDeProbar.length) {
-    const antes = t.antesDeProbar.length
-      ? `<div class="nota-caja"><strong>Antes de probar:</strong><ul>${t.antesDeProbar.map((a) => `<li>${md(a).replace(/^<p>|<\/p>$/g, '')}</li>`).join('')}</ul></div>` : '';
+    const manuales = pasosManuales(t);
+    const antes = manuales.length
+      ? `<div class="nota-caja"><strong>Antes de probar:</strong><ul>${manuales.map((a) => `<li>${md(a).replace(/^<p>|<\/p>$/g, '')}</li>`).join('')}</ul></div>`
+      : (t.antesDeProbar.length ? '<div class="nota-caja">No tienes que instalar ni migrar nada: <strong>Probar en local</strong> lo hace solo (dependencias, .env, base de datos y pantallas).</div>' : '');
     const copiar = t.guia ? '<div class="derecha"><button class="boton secundario chico" data-accion="copiar" data-copia="guia" title="Para pegarla en el issue">Copiar guía</button></div>' : '';
     partes.push(seccion('Guía de prueba', `${antes}${t.guia ? `<div class="md">${md(t.guia)}</div>` : '<p class="nota">Sin guía.</p>'}${copiar}`, false));
   }
@@ -1660,6 +1714,11 @@ function renderModal(nuevo) {
   if (!E.modal) return;
   if (E.modal.tipo === 'config') {
     dlg.innerHTML = renderConfiguracion(E.modal.datos);
+    if (!dlg.open) dlg.showModal();
+    return;
+  }
+  if (E.modal.tipo === 'preparar') {
+    dlg.innerHTML = renderPreparacion(E.modal.datos);
     if (!dlg.open) dlg.showModal();
     return;
   }
@@ -1997,9 +2056,13 @@ Se guarda cómo está ahora como "versión inicial", para que la IA trabaje apar
       return cargarTareas();
     case 'probar': {
       const r = await api('POST', `/api/proyectos/${proyecto}/probar`, { rama: el.dataset.rama });
-      aviso(`${E.actual} ahora está en ${r.rama}${r.otros && r.otros.length ? ` (y ${r.otros.join(', ')} también)` : ''}. Ábrelo en ${r.url}.`, 'ok');
-      // Si hay que hacer algo antes de probar (migrar, compilar...), se muestra en grande para que no se pase.
-      if (r.antesDeProbar && r.antesDeProbar.length) {
+      const preparando = r.preparacion && r.preparacion.pasos.length;
+      aviso(`${E.actual} ahora está en ${r.rama}${r.otros && r.otros.length ? ` (y ${r.otros.join(', ')} también)` : ''}. ${preparando ? 'El panel la está preparando para probar.' : `Ábrelo en ${r.url}.`}`, 'ok');
+      if (preparando) {
+        E.modal = { tipo: 'preparar', datos: r.preparacion };
+        renderModal(true);
+      } else if (r.antesDeProbar && r.antesDeProbar.length) {
+        // Si hay que hacer algo antes de probar (migrar, compilar...), se muestra en grande para que no se pase.
         E.modal = { tipo: 'antes', datos: r };
         renderModal(true);
       }
@@ -2115,9 +2178,29 @@ Se guarda cómo está ahora como "versión inicial", para que la IA trabaje apar
       return aviso('Copiado. Pégalo en la terminal de VS Code (en la carpeta del proyecto).', 'ok');
     case 'volver': {
       const r = await api('POST', `/api/proyectos/${proyecto}/volver`);
-      aviso(`${E.actual} volvió a ${r.rama}.${r.otros && r.otros.length ? ` También volvió ${r.otros.join(', ')}.` : ''}`, 'ok');
+      aviso(`${E.actual} volvió a ${r.rama}.${r.otros && r.otros.length ? ` También volvió ${r.otros.join(', ')}.` : ''}${r.preparacion && r.preparacion.pasos.length ? ' El panel la deja lista (base de datos y pantallas).' : ''}`, 'ok');
       await cargarDetalle();
       return cargarProyectos();
+    }
+    case 'probar-ver': {
+      const datos = await api('GET', `/api/proyectos/${proyecto}/preparacion`);
+      if (!datos) return aviso('Todavía no se preparó este proyecto: pulsa «Probar en local» en una rama.', 'info');
+      E.modal = { tipo: 'preparar', datos };
+      return renderModal(true);
+    }
+    case 'probar-reintentar':
+    case 'probar-datos': {
+      if (nombre === 'probar-datos' && !confirm('¿Cargar de nuevo los datos de prueba (seeders)? Si el proyecto no está preparado para repetirlos, pueden quedar registros duplicados.')) return undefined;
+      const datos = await api('POST', `/api/proyectos/${proyecto}/preparacion`, { soloDatos: nombre === 'probar-datos' });
+      E.modal = { tipo: 'preparar', datos };
+      renderModal(true);
+      return cargarDetalle();
+    }
+    case 'probar-arreglar': {
+      const r = await api('POST', `/api/proyectos/${proyecto}/preparacion/arreglar`);
+      aviso('La IA está arreglando la rama con ese error. Cuando termine, el panel la vuelve a preparar solo.', 'ok');
+      await cargarTareas();
+      return abrirTarea(r.tareaId);
     }
     case 'diff': {
       const base = el.dataset.base ? `&base=${encodeURIComponent(el.dataset.base)}` : '';
@@ -2450,6 +2533,25 @@ function conectarEventos() {
           if (alFinal) log.scrollTop = log.scrollHeight;
         }
       }
+      return;
+    }
+    if (ev.tipo === 'preparacion') {
+      if (ev.proyecto !== E.actual) return;
+      const e = ev.datos;
+      if (E.detalle) {
+        E.detalle.preparacion = e;
+        if (e && e.url) E.detalle.url = e.url;
+        renderCabecera();
+      }
+      if (E.modal && E.modal.tipo === 'preparar') {
+        E.modal.datos = e;
+        renderModal();
+      } else if (e && e.fin && E.avisoPreparacion !== e.fin) {
+        E.avisoPreparacion = e.fin;
+        if (e.estado === 'listo' && e.url) aviso(`${ev.proyecto} está lista para probar: ${e.url}`, 'ok');
+        if (e.estado === 'error') aviso(`No se pudo preparar ${ev.proyecto} para probar. Pulsa «No se pudo preparar» arriba para ver qué pasó.`, 'error');
+      }
+      if (e && e.fin) refrescarProyecto();
       return;
     }
     if (ev.tipo === 'tarea') {
